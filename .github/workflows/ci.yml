@@ -156,7 +156,7 @@ jobs:
             /usr/share/omarchy/lib/server/omarchy-sandbox-run --help >/dev/null
             /usr/lib/omarchy/server/sync-device-lockdown --validate-only --require-tmpfiles
             for p in \
-              /usr/share/doc/nomarchy/skills.md \
+              /usr/share/omarchy/skills.md \
               /usr/share/licenses/nomarchy-server/LICENSE \
               /etc/omarchy-nftables.conf \
               /etc/systemd/system/nftables.service.d/10-nomarchy.conf \
@@ -164,5 +164,7 @@ jobs:
               /usr/share/omarchy/default/server/Caddyfile.serve; do
               test -f "$p" || { echo "MISSING_INSTALLED_FILE: $p" >&2; exit 1; }
             done
+            pacman -Qlq nomarchy-server | grep -qx '/usr/share/doc/nomarchy/skills.md'
+            pacman -Qlq nomarchy-server | grep -qx '/usr/share/doc/nomarchy/AGENTS.md'
             echo "PKGBUILD_INSTALL_OK"
           '

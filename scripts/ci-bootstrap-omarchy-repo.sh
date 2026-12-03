@@ -27,6 +27,7 @@ if ! grep -q '^\[omarchy\]' /etc/pacman.conf; then
       }
     }
   ' /etc/pacman.conf > "$tmp_conf"
+  chmod 0644 "$tmp_conf"
   mv "$tmp_conf" /etc/pacman.conf
 fi
 
