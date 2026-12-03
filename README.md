@@ -49,13 +49,13 @@ All numbers below come from interleaved real-VM A/B runs on the same KVM/OVMF ho
 
 ## Key Features
 
-- **Zero-GUI Server Profile:** Drops `109` desktop packages (`392` total installed, `0` display servers, `0` Docker in `base`/`agent-worker` roles), verified by [omarchy-dev-check-server-packages](bin/omarchy-dev-check-server-packages).
+- **Zero-GUI Server Profile:** Drops `109` desktop packages (`392` total installed, `0` display servers), with conditional Docker installation so both Docker packages and `docker.socket` are only installed/enabled when the `inference` role is enabled (keeping `server-base` and `agent-worker` genuinely Docker-free end-to-end), verified by [omarchy-dev-check-server-packages](bin/omarchy-dev-check-server-packages).
 - **Single-Binary Rust Management TUI (`nomarchy`):** [tui/](tui/) compiles to a `<1 MiB` stripped Ratatui binary (zero extra server runtime packages) with keyboard-driven menus (`1–9` jump, `/` fuzzy command palette, `g` live CPU/RAM/Disk/Net/GPU sparklines, `t` live dark themes), `fzf` Arch/AUR package browsers, `mise` dev-env & container DB provisioning, `0xSero` Local AI & agent workspace management, device lockdown audits, DNS/timezone/sudo/restic setup, and `--ascii` serial console support.
-- **Zero-`0666` Device Lockdown:** [sync-device-lockdown](boot/sync-device-lockdown) + [omarchy-device-lockdown](initcpio/install/omarchy-device-lockdown) enforce `0660` permissions on `/dev/kvm`, `vhost-*`, `vsock`, DRM render nodes, and Docker sockets across initramfs, udev, and `tmpfiles.d`.
+- **Zero-`0666` Device Lockdown:** [sync-device-lockdown](boot/sync-device-lockdown) + [omarchy-device-lockdown](initcpio/install/omarchy-device-lockdown) + automatic ALPM hook `default/libalpm/hooks/75-nomarchy-device-lockdown.hook` (ordered before `90-mkinitcpio-install.hook`) enforce `0660` permissions on `/dev/kvm`, `vhost-*`, `vsock`, DRM render nodes, and Docker sockets across initramfs, udev, `tmpfiles.d`, and `systemd` upgrades.
 - **Fast Workspace Sandbox (`bwrap` C Launcher):** [omarchy-sandbox-run.c](lib/server/omarchy-sandbox-run.c) runs `--net none` jobs with `~9–13 ms` overhead while validating `--workspace` bind mounts and shielding `/data/agent-accounts` behind `--perms 0000 --tmpfs`.
-- **Zero-Trust Egress Broker:** [egress-caddy-run](lib/server/egress-caddy-run) + Caddy UNIX-socket configs route `--net gateway-only` workers without exposing host LAN interfaces.
+- **Zero-Trust Egress Broker & Conflict-Free Firewall:** [egress-caddy-run](lib/server/egress-caddy-run) + Caddy UNIX-socket configs route `--net gateway-only` workers without exposing host LAN interfaces (allowing insecure `http://` only for loopback endpoints by default, requiring `https://` + token for remote endpoints), while [nftables.conf](default/nftables/nftables.conf) installs to `/etc/omarchy-nftables.conf` via `/etc/systemd/system/nftables.service.d/10-nomarchy.conf` to avoid Pacman conflicts with Arch `nftables`.
 - **Agentic Storage & Git Engine:** Dedicated `ext4 -O fast_commit` `/data` filesystem (`nodiscard` + `fstrim.timer`), ablation-tuned [gitconfig](default/git/gitconfig) (`workers=0`, `fsmonitor=true`, `untrackedCache=true`, `fsyncMethod=batch`, `index.skipHash=true`), and [omarchy-worktree](bin/omarchy-worktree) for orphan-free per-task worktrees.
-- **Topology-Scaled Cgroups & Direct UKI Boot:** [omarchy-server-calc-limits](lib/server/omarchy-server-calc-limits) sizes systemd slices from guest RAM/cores; [omarchy-server-slim](initcpio/install/omarchy-server-slim) builds a `hwdb`-free `zstd` direct `BOOTX64.EFI` UKI.
+- **Topology-Scaled Cgroups & Dynamic Direct-UKI Boot:** [omarchy-server-calc-limits](lib/server/omarchy-server-calc-limits) sizes systemd slices from guest RAM/cores; [omarchy-server-slim](initcpio/install/omarchy-server-slim) and `ALL_kver="/boot/vmlinuz-linux-omarchy"` (`0` `limine*` hooks in `omarchy-server-extra.packages`) build a `hwdb`-free `zstd` direct `BOOTX64.EFI` UKI across kernel upgrades.
 
 See [docs/FEATURES.md](docs/FEATURES.md) for the complete component breakdown.
 
@@ -110,7 +110,7 @@ Confirm the server package split resolves cleanly without forbidden desktop/Dock
 Expected output:
 
 ```text
-OK: 53 + 109 = 162, 23 extra, 103 resolved packages (0 Docker in base/agent-worker)
+OK: 53 + 109 = 162, 20 extra, 100 resolved packages (0 GUI / 0 Docker in base/agent-worker)
 ```
 
 ### 3. Build a Bootable `qcow2` Image
@@ -130,10 +130,12 @@ sudo \
 |---|---|---|
 | `OMARCHY_BUILD_DIR` | `/var/tmp/nomarchy-build` | Staging directory and final `nomarchy-server.qcow2` output |
 | `OMARCHY_VM_HOSTNAME` | `nomarchy-server` | Guest hostname written to `/etc/hostname` and `/etc/hosts` |
-| `OMARCHY_AUTH_KEYS_SRC` | Caller `~/.ssh/authorized_keys` | SSH public keys installed for `owner` |
+| `OMARCHY_ADMIN_USER` | `owner` | Primary admin username (`wheel`, `omarchy-ai-ops`, `omarchy-agent-acct`; portable `@wheel` limits + `omarchy-ai-ops` tmpfiles) |
+| `OMARCHY_AUTH_KEYS_SRC` | Caller `~/.ssh/authorized_keys` | SSH public keys installed for `$OMARCHY_ADMIN_USER` |
 | `OMARCHY_SSH_PUBKEY_FILE` | *(unset)* | Optional extra SSH public key file appended to `authorized_keys` |
-| `OMARCHY_OWNER_PW_FILE` | *(unset)* | Optional password file hashed for `owner` `sudo` (locks password if omitted — SSH-key only) |
-| `OMARCHY_EGRESS_REMOTE_AI_URL` | `http://127.0.0.1:18400` | Remote inference endpoint written to `/etc/omarchy-egress/worker.env` |
+| `OMARCHY_OWNER_PW_FILE` | *(unset)* | Optional password file hashed for `$OMARCHY_ADMIN_USER` `sudo` (locks password if omitted — SSH-key only) |
+| `OMARCHY_LIMIT_ROLES` | Auto (`server-base,agent-worker` if `<20 GiB` or generic; else `+inference`) | Comma-separated role list; Docker packages and `docker.socket` are only installed/enabled when `inference` is present |
+| `OMARCHY_EGRESS_REMOTE_AI_URL` | `http://127.0.0.1:18400` | Remote inference endpoint written to `/etc/omarchy-egress/worker.env` (`OMARCHY_EGRESS_ALLOW_INSECURE_HTTP=1` enabled by default only for loopback URLs) |
 | `OMARCHY_GENERIC_IMAGE` | `0` | Set `1` to build a key-free `cloud-init` image (uninitialized `machine-id`, empty `authorized_keys`) |
 
 ### 4. Boot in QEMU/KVM or Proxmox VE
@@ -203,7 +205,7 @@ nomarchy sandbox --net none --workspace /data/workspaces/agent-task-1 -- cargo t
 ## Releases & CI Pipeline
 
 - **Continuous Integration ([ci.yml](.github/workflows/ci.yml)):** Every push/PR checks shell syntax + `shellcheck`, Python bytecode compilation, `-Werror` compilation of `omarchy-sandbox-run.c`, JSON schemas, live Arch package resolution (`pacman -Sp`), and `caddy adapt` validation across all Caddy configs inside `archlinux:latest`.
-- **Automated Releases ([release-images.yml](.github/workflows/release-images.yml)):** Pushing a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or triggering `workflow_dispatch` builds and attests the release assets (see the **[step-by-step ISO Installation Walkthrough](docs/INSTALL-ISO.md)** for full screenshots, Wi-Fi `iwctl`, Proxmox VE setup, and unattended/cloud-init examples):
+- **Automated Releases ([release-images.yml](.github/workflows/release-images.yml)):** Pushing a version tag (`git tag v0.1.2 && git push origin v0.1.2`) or triggering `workflow_dispatch` builds and attests the release assets (see the **[step-by-step ISO Installation Walkthrough](docs/INSTALL-ISO.md)** for full screenshots, Wi-Fi `iwctl`, Proxmox VE setup, and unattended/cloud-init examples):
   - `nomarchy-server-<version>-x86_64.iso` — UEFI/BIOS headless live installer built via [build-server-iso.sh](scripts/build-server-iso.sh) (`archiso`), auto-logging in on both VGA (`tty1`) and serial (`ttyS0`) consoles with live IPv4/disk discovery (`iwctl` ready for Wi-Fi) and [nomarchy-install](iso/nomarchy-install):
     - **Guided wizard (`nomarchy-install`):** Checks network/Wi-Fi, lists target disks & root/data split, prompts for hostname, timezone, admin username, hidden password (`sudo` + console), and SSH access (GitHub `.keys`, pasted/file public key, or opt-in password SSH).
     - **Unattended CLI (`--disk /dev/sdX --username ... --github-user ... --owner-pw-file ... --yes`):** Scriptable bare-metal or VM install (`--allow-ssh-password`, `--generic` for `cloud-init`).
@@ -219,7 +221,7 @@ nomarchy sandbox --net none --workspace /data/workspaces/agent-task-1 -- cargo t
 
 ```bash
 sudo pacman -S --needed archiso libisoburn python rust
-sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-out
+sudo ./scripts/build-server-iso.sh --version v0.1.2 --out /var/tmp/nomarchy-iso-out
 ```
 
 ---
@@ -228,14 +230,15 @@ sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-
 
 | Path | Contents |
 |---|---|
+| [LICENSE](LICENSE) · [SECURITY.md](SECURITY.md) | MIT license, vulnerability reporting instructions, and sandbox/lockdown threat model |
 | [skills.md](skills.md) · [AGENTS.md](AGENTS.md) | Embedded agent architecture/operations handbook and repository contributor guide |
 | [bin/](bin/) | CLI tools (`nomarchy` launcher, `omarchy-edition*`, `omarchy-server-status`, `omarchy-worktree`, `omarchy-dev-check-server-packages`) |
 | [tui/](tui/) | Rust + Ratatui on-server management TUI & CLI (`nomarchy` — live perf graphs, `status`/`doctor`/`actions`/`skill`/`worktree`/`sandbox`, `fzf` packages, `mise`, Local AI, lockdown, themes) |
 | [boot/sync-device-lockdown](boot/sync-device-lockdown) | Device node lockdown generator & live/initramfs validator |
 | [initcpio/](initcpio/) | `mkinitcpio` hooks (`omarchy-device-lockdown`, `omarchy-server-slim`) |
-| [install/](install/) | Base/dropped manifests and role overlays (`agent-worker`, `inference`, `recovery-nbde`) |
+| [install/](install/) | Base/dropped manifests (`20` Direct-UKI extra packages) and role overlays (`agent-worker`, `inference`, `recovery-nbde`) |
 | [lib/](lib/) | Sandbox C/bash launchers, cgroup calculator, ALPM planner, Caddy egress runner, GPG verifier, stale-lock reaper |
-| [default/](default/) | Systemd units/slices, `zram-generator.conf`, headless kernel/udev/SSH/PAM/Git configs, Caddyfiles |
+| [default/](default/) | Systemd units/drop-ins (`nftables.service.d/10-nomarchy.conf`), ALPM hook (`75-nomarchy-device-lockdown.hook`), `zram-generator.conf`, headless kernel/udev/SSH/PAM/Git configs, Caddyfiles |
 | [etc/profile.d/](etc/profile.d/) | Interactive SSH/serial TTY greeting hook |
 | [iso/nomarchy-install](iso/nomarchy-install) | Live-ISO automated disk partitioner & headless Nomarchy installer |
 | [scripts/](scripts/) | Image builder ([build-server-image.sh](scripts/build-server-image.sh)), ISO builder ([build-server-iso.sh](scripts/build-server-iso.sh)), host sync ([sync-host.sh](scripts/sync-host.sh)), and Arch repo CI bootstrap ([ci-bootstrap-omarchy-repo.sh](scripts/ci-bootstrap-omarchy-repo.sh)) |

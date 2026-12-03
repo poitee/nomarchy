@@ -1959,9 +1959,16 @@ fn probe_dns_summary() -> String {
     }
 }
 
+fn probe_sudo_nopasswd_impl(sudoers_path: &Path, sudo_bin: &str) -> Option<bool> {
+    if let Ok(txt) = fs::read_to_string(sudoers_path) {
+        return Some(txt.contains("NOPASSWD"));
+    }
+    let out = run_cmd_timeout(sudo_bin, &["-n", "true"], Duration::from_millis(500))?;
+    Some(out.status.success())
+}
+
 fn probe_sudo_nopasswd() -> Option<bool> {
-    let txt = fs::read_to_string("/etc/sudoers.d/10-wheel").ok()?;
-    Some(txt.contains("NOPASSWD"))
+    probe_sudo_nopasswd_impl(Path::new("/etc/sudoers.d/10-wheel"), "sudo")
 }
 
 type ProcStatSample = ((u64, u64), Vec<(u64, u64)>);
@@ -2034,4 +2041,44 @@ fn read_net_bytes() -> Option<(u64, u64)> {
         }
     }
     Some((rx, tx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_tmp_file(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "nomarchy-{}-{}-{}.tmp",
+            tag,
+            std::process::id(),
+            nanos
+        ))
+    }
+
+    #[test]
+    fn probe_sudo_nopasswd_reads_file_and_falls_back_cleanly() {
+        let p_nopw = unique_tmp_file("sudo-nopw");
+        fs::write(&p_nopw, "%wheel ALL=(ALL:ALL) NOPASSWD: ALL\n").unwrap();
+        assert_eq!(probe_sudo_nopasswd_impl(&p_nopw, "false"), Some(true));
+        let _ = fs::remove_file(&p_nopw);
+
+        let p_pw = unique_tmp_file("sudo-pw");
+        fs::write(&p_pw, "%wheel ALL=(ALL:ALL) ALL\n").unwrap();
+        assert_eq!(probe_sudo_nopasswd_impl(&p_pw, "true"), Some(false));
+        let _ = fs::remove_file(&p_pw);
+
+        let missing = unique_tmp_file("sudo-missing");
+        assert_eq!(probe_sudo_nopasswd_impl(&missing, "true"), Some(true));
+        assert_eq!(probe_sudo_nopasswd_impl(&missing, "false"), Some(false));
+        assert_eq!(
+            probe_sudo_nopasswd_impl(&missing, "/nonexistent-nomarchy-sudo-bin"),
+            None
+        );
+    }
 }

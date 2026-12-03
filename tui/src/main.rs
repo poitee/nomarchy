@@ -1279,6 +1279,14 @@ mod tests {
     }
 
     #[test]
+    fn version_is_0_1_2_across_cli_and_json() {
+        assert_eq!(VERSION, "0.1.2");
+        assert!(help_text().contains("nomarchy 0.1.2"));
+        let status = build_status_json(HostSnapshot::demo());
+        assert_eq!(status.version, "0.1.2");
+    }
+
+    #[test]
     #[ignore]
     fn export_theme_picker_svg_asset() {
         let out_svg = std::env::var("NOMARCHY_THEME_SVG_OUT")
