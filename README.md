@@ -2,32 +2,79 @@
 
 # Nomarchy
 
-Headless Omarchy Server OS components, package manifests, sandbox/egress tooling, and direct-UKI `qcow2` image builder designed for AI and agentic development workloads.
+Headless Arch/Omarchy Linux server profile (`edition: server`) tuned for private local inference and isolated multi-agent development workspaces.
 
-## What's Inside
+[Features](docs/FEATURES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Attributions](docs/ATTRIBUTIONS.md) · [RFC Specification](docs/RFC-omarchy-server-ai.md)
 
-| Path | Purpose |
-|---|---|
-| [docs/RFC-omarchy-server-ai.md](docs/RFC-omarchy-server-ai.md) | Architectural specification (Draft v93) for Omarchy Server Edition: package manifest, device lockdown, sandbox & egress isolation, and verification gates |
-| [bin/](bin/) | CLI utilities: `omarchy-edition`, `omarchy-edition-server`, `omarchy-server-status`, `omarchy-worktree`, and `omarchy-dev-check-server-packages` |
-| [boot/sync-device-lockdown](boot/sync-device-lockdown) | Syncs and validates kernel/udev/tmpfiles device permissions (`/dev/kvm`, `vhost-*`, `vsock`, Docker socket) |
-| [initcpio/](initcpio/) | `mkinitcpio` install hooks (`omarchy-device-lockdown`, `omarchy-server-slim`) |
-| [install/](install/) | Headless package manifests (`omarchy-server.packages`, `omarchy-server-extra.packages`, dropped desktop packages, and server role overlays) |
-| [lib/server/](lib/server/) | Sandbox launcher (`omarchy-sandbox-run.c` / `.sh`), cgroup slice allocator (`omarchy-server-calc-limits`), ALPM planning (`alpm-plan`), Caddy egress runner, GPG signature helper, and SSH login wrapper |
-| [default/](default/) | Systemd units/slices, `zram-generator.conf`, headless `sysctl`/`modprobe`/`udev`/`ssh`/`pam`/`git` configs, and Caddy egress configs |
-| [scripts/build-server-image.sh](scripts/build-server-image.sh) | Builds a bootable 3-partition UEFI/Btrfs + `ext4 -O fast_commit` `/data` direct-UKI `qcow2` VM image |
+![Live Nomarchy Server session showing status banner, storage, zram, device lockdown, and sandbox isolation](assets/terminal-live.png)
 
-## Key Capabilities
+## Benchmarks at a Glance
 
-- **Zero-GUI Package Guard:** [omarchy-dev-check-server-packages](bin/omarchy-dev-check-server-packages) verifies the server package list against desktop exclusions and resolves runtime dependencies without Docker in base/agent-worker profiles.
-- **Fast Workspace & Sandbox Isolation:** [omarchy-sandbox-run.c](lib/server/omarchy-sandbox-run.c) invokes `bwrap` directly for `--net none` runs while isolating sensitive directories (such as `/data/agent-accounts` mounted `--perms 0000`) and handing off `--net gateway-only` to [omarchy-sandbox-run.sh](lib/server/omarchy-sandbox-run.sh) + Caddy UNIX sockets.
-- **Worktree Lifecycle Helper:** [bin/omarchy-worktree](bin/omarchy-worktree) manages per-task Git worktrees cleanly alongside `ext4 -O fast_commit` storage.
-- **Resource & Device Discipline:** [omarchy-server-calc-limits](lib/server/omarchy-server-calc-limits) scales `omarchy.slice`, `omarchy-agents.slice`, and `omarchy-agents-jobs.slice` to host RAM/CPU counts, paired with `lz4` zram and `0660` KVM/Docker device permissions enforced by [sync-device-lockdown](boot/sync-device-lockdown).
-- **Direct-UKI Image Build:** [scripts/build-server-image.sh](scripts/build-server-image.sh) builds a headless `nomarchy-server.qcow2` booting directly via `BOOTX64.EFI`.
+All numbers below come from interleaved real-VM A/B runs on the same KVM/OVMF host (`CPU mitigations ON`, `write barriers ON`, `errors = 0`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for full min–max ranges, sample counts, optimization rounds, and honest regressions.
 
-## Building an Image
+### 1. Same-Spec Parity (`8 vCPU / 24 GiB` vs Desktop Omarchy `8 vCPU / 24 GiB`)
 
-Run on an Arch Linux host with `arch-install-scripts` (`pacstrap`, `arch-chroot`, `genfstab`), `btrfs-progs`, `e2fsprogs`, `qemu-img`, and `mkinitcpio` available:
+![Nomarchy Server vs Desktop Omarchy Parity Chart](assets/benchmarks-parity.png)
+
+| Workload | Desktop Omarchy (`8c/24G`) | Nomarchy Server (`8c/24G`) | Speedup |
+|---|---:|---:|---:|
+| `5,000`-file `git worktree add` | `748.61 ms` | **`321.48 ms`** | **`2.33x` faster** |
+| Docker cold start (`alpine true`) | `978.09 ms` | **`451.20 ms`** | **`2.17x` faster** |
+| `500x` SQLite WAL tx (`FULL`) | `1860.61 ms` | **`1008.30 ms`** | **`1.85x` faster** |
+| `5,000`-file clean `git status` | `19.49 ms` *(157 ms tail)* | **`11.34 ms`** *(17 ms tail)* | **`1.72x` faster** |
+| `500x` create + write + `fsync` | `1687.80 ms` | **`1025.50 ms`** | **`1.65x` faster** |
+| Post-loader boot / OS idle RAM | `15.60 s` / `2,560 MiB` | **`8.32 s`** / **`1,291 MiB`** | **`1.87x` / `1.98x`** |
+| Packages / `/usr` tree size | `951 pkgs` / `9.91 GiB` | **`392 pkgs`** / **`3.17 GiB`** | **`2.43x` / `3.12x`** |
+
+### 2. Headless Scale-Up (`18 vCPU / 64 GiB` + `1 TB ext4 fast_commit` vs `8 vCPU / 24 GiB` Desktop VM)
+
+![Nomarchy Scale-Up Benchmark Chart](assets/benchmarks-scaleup.png)
+
+---
+
+## Key Features
+
+- **Zero-GUI Server Profile:** Drops `109` desktop packages (`392` total installed, `0` display servers, `0` Docker in `base`/`agent-worker` roles), verified by [omarchy-dev-check-server-packages](bin/omarchy-dev-check-server-packages).
+- **Zero-`0666` Device Lockdown:** [sync-device-lockdown](boot/sync-device-lockdown) + [omarchy-device-lockdown](initcpio/install/omarchy-device-lockdown) enforce `0660` permissions on `/dev/kvm`, `vhost-*`, `vsock`, DRM render nodes, and Docker sockets across initramfs, udev, and `tmpfiles.d`.
+- **Fast Workspace Sandbox (`bwrap` C Launcher):** [omarchy-sandbox-run.c](lib/server/omarchy-sandbox-run.c) runs `--net none` jobs with `~9–13 ms` overhead while validating `--workspace` bind mounts and shielding `/data/agent-accounts` behind `--perms 0000 --tmpfs`.
+- **Zero-Trust Egress Broker:** [egress-caddy-run](lib/server/egress-caddy-run) + Caddy UNIX-socket configs route `--net gateway-only` workers without exposing host LAN interfaces.
+- **Agentic Storage & Git Engine:** Dedicated `ext4 -O fast_commit` `/data` filesystem (`nodiscard` + `fstrim.timer`), ablation-tuned [gitconfig](default/git/gitconfig) (`workers=0`, `fsmonitor=true`, `untrackedCache=true`, `fsyncMethod=batch`, `index.skipHash=true`), and [omarchy-worktree](bin/omarchy-worktree) for orphan-free per-task worktrees.
+- **Topology-Scaled Cgroups & Direct UKI Boot:** [omarchy-server-calc-limits](lib/server/omarchy-server-calc-limits) sizes systemd slices from guest RAM/cores; [omarchy-server-slim](initcpio/install/omarchy-server-slim) builds a `hwdb`-free `lz4` direct `BOOTX64.EFI` UKI.
+
+See [docs/FEATURES.md](docs/FEATURES.md) for the complete component breakdown.
+
+---
+
+## Step-by-Step Instructions
+
+### 1. Prerequisites (Build Host)
+
+On an Arch Linux / Omarchy build host:
+
+```bash
+sudo pacman -S --needed \
+  arch-install-scripts btrfs-progs e2fsprogs qemu-img mkinitcpio openssl python
+git clone https://github.com/poitee/nomarchy.git
+cd nomarchy
+```
+
+### 2. Validate the Server Package Manifest
+
+Confirm the server package split resolves cleanly without forbidden desktop/Docker drift:
+
+```bash
+./bin/omarchy-dev-check-server-packages
+```
+
+Expected output:
+
+```text
+OK: 53 + 109 = 162, 23 extra, 103 resolved packages (0 Docker in base/agent-worker)
+```
+
+### 3. Build a Bootable `qcow2` Image
+
+The builder creates a 3-partition GPT disk image (`512M` EFI `/boot`, `12G` Btrfs `/`, `11.5G` `ext4 -O fast_commit` `/data`) and compresses it to `nomarchy-server.qcow2`:
 
 ```bash
 sudo \
@@ -38,11 +85,86 @@ sudo \
   ./scripts/build-server-image.sh
 ```
 
-Environment variables:
+| Environment Variable | Default | Purpose |
+|---|---|---|
+| `OMARCHY_BUILD_DIR` | `/var/tmp/nomarchy-build` | Staging directory and final `nomarchy-server.qcow2` output |
+| `OMARCHY_VM_HOSTNAME` | `nomarchy-server` | Guest hostname written to `/etc/hostname` and `/etc/hosts` |
+| `OMARCHY_AUTH_KEYS_SRC` | Caller `~/.ssh/authorized_keys` | SSH public keys installed for `owner` |
+| `OMARCHY_SSH_PUBKEY_FILE` | *(unset)* | Optional extra SSH public key file appended to `authorized_keys` |
+| `OMARCHY_OWNER_PW_FILE` | *(unset)* | Optional password file hashed for `owner` `sudo` (locks password if omitted — SSH-key only) |
+| `OMARCHY_EGRESS_REMOTE_AI_URL` | `http://127.0.0.1:18400` | Remote inference endpoint written to `/etc/omarchy-egress/worker.env` |
 
-- `OMARCHY_BUILD_DIR` — working and output directory (default: `/var/tmp/nomarchy-build`)
-- `OMARCHY_VM_HOSTNAME` — guest hostname written to `/etc/hostname` (default: `nomarchy-server`)
-- `OMARCHY_AUTH_KEYS_SRC` — authorized SSH public keys file (default: caller's `~/.ssh/authorized_keys`)
-- `OMARCHY_SSH_PUBKEY_FILE` — optional additional SSH public key file appended to `owner`'s `authorized_keys`
-- `OMARCHY_OWNER_PW_FILE` — optional plain password file hashed for `owner` `sudo`; when unset/unreadable, `owner` password login is locked (SSH key only)
-- `OMARCHY_EGRESS_REMOTE_AI_URL` — remote AI endpoint configured in `/etc/omarchy-egress/worker.env` (default: `http://127.0.0.1:18400`)
+### 4. Boot in QEMU/KVM or Proxmox VE
+
+**Local QEMU/KVM test run (OVMF UEFI + VirtIO SCSI + serial console):**
+
+```bash
+cp /usr/share/edk2/x64/OVMF_VARS.4m.fd /var/tmp/nomarchy-build/OVMF_VARS.fd
+qemu-system-x86_64 \
+  -enable-kvm -machine q35 -cpu host -smp 8 -m 8192 \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
+  -drive if=pflash,format=raw,file=/var/tmp/nomarchy-build/OVMF_VARS.fd \
+  -device virtio-scsi-pci,id=scsi0 \
+  -drive file=/var/tmp/nomarchy-build/nomarchy-server.qcow2,if=none,id=hd0,discard=unmap \
+  -device scsi-hd,drive=hd0,bus=scsi0.0 \
+  -netdev user,id=net0,hostfwd=tcp::2222-:22 \
+  -device virtio-net-pci,netdev=net0 \
+  -nographic
+```
+
+Then connect via SSH (`ssh -p 2222 owner@127.0.0.1`).
+
+**Proxmox VE recommended VM settings:**
+
+- Machine `q35`, BIOS `ovmf` (`efidisk0` pre-enrolled-keys=0), CPU `host`, `balloon=0`, `numa=1` (add `numa0` socket pinning on dual-socket hosts)
+- SCSI controller `virtio-scsi-single`, `scsi0` `discard=on,iothread=1,ssd=1` (resized as needed, then expanded online inside the guest with `btrfs filesystem resize max /`)
+- Optional dedicated `/data` disk (`scsi1` e.g. `1000G`, `discard=on,iothread=1,ssd=1`) formatted `mkfs.ext4 -F -O fast_commit -L omarchy-data` and mounted `rw,noatime,commit=60,data=ordered`
+- Network `virtio,queues=8`, QEMU guest agent enabled, `serial0=socket`, `vga=serial0`
+
+### 5. Post-Boot Verification & Everyday Usage
+
+Inside the running guest:
+
+```bash
+# 1. Verify edition, status banner, and JSON health schema
+omarchy-edition --json
+omarchy-server-status --banner
+omarchy-server-status --json
+
+# 2. Audit live device lockdown & failed systemd units (expect 0660 nodes and 0 failed units)
+sudo /usr/lib/omarchy/server/sync-device-lockdown --validate-only --require-tmpfiles --audit-live-nodes
+systemctl --failed
+
+# 3. Recompute cgroup v2 slice limits after changing VM vCPU/RAM
+sudo /usr/share/omarchy/lib/server/omarchy-server-calc-limits --roles server-base,agent-worker --apply
+sudo systemctl daemon-reload
+
+# 4. Manage fast per-agent Git worktrees under /data/workspaces
+omarchy-worktree create /data/workspaces/myrepo agent-task-1 HEAD
+omarchy-worktree list /data/workspaces/myrepo
+omarchy-worktree remove /data/workspaces/myrepo agent-task-1
+
+# 5. Run isolated sandboxed agent commands (--net none or --net gateway-only)
+/usr/share/omarchy/lib/server/omarchy-sandbox-run \
+  --net none --workspace /data/workspaces/agent-task-1 -- cargo test
+```
+
+---
+
+## Repository Layout
+
+| Path | Contents |
+|---|---|
+| [bin/](bin/) | CLI tools (`omarchy-edition*`, `omarchy-server-status`, `omarchy-worktree`, `omarchy-dev-check-server-packages`) |
+| [boot/sync-device-lockdown](boot/sync-device-lockdown) | Device node lockdown generator & live/initramfs validator |
+| [initcpio/](initcpio/) | `mkinitcpio` hooks (`omarchy-device-lockdown`, `omarchy-server-slim`) |
+| [install/](install/) | Base/dropped manifests and role overlays (`agent-worker`, `inference`, `recovery-nbde`) |
+| [lib/](lib/) | Sandbox C/bash launchers, cgroup calculator, ALPM planner, Caddy egress runner, GPG verifier, stale-lock reaper |
+| [default/](default/) | Systemd units/slices, `zram-generator.conf`, headless kernel/udev/SSH/PAM/Git configs, Caddyfiles |
+| [etc/profile.d/](etc/profile.d/) | Interactive SSH/serial TTY greeting hook |
+| [scripts/build-server-image.sh](scripts/build-server-image.sh) | Reproducible UEFI/Btrfs/`ext4` direct-UKI `qcow2` builder |
+| [docs/](docs/) | [FEATURES.md](docs/FEATURES.md), [BENCHMARKS.md](docs/BENCHMARKS.md), [ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md), [RFC-omarchy-server-ai.md](docs/RFC-omarchy-server-ai.md) |
+
+## Attributions Summary
+
+Nomarchy targets **Omarchy** (`omacom/omarchy`, `omacom/omarchy-pkgs`) and **Arch Linux**, aligns its inference/gateway protocol with **0xSero** (`omarchy-local-ai`, `harness-bridge`), **Sybil Solutions** (`gateway`, `local-ai-registry`), and **herdr** (`herdr-core`), and builds on Bubblewrap, Caddy, crun/Podman/libkrun, Git, OpenSSH, Tailscale, and systemd. Full component-by-component attributions are listed in [docs/ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md).
