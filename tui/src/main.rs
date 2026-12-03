@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use system::{
-    CommandSpec, DoctorStatus, HostSnapshot, is_root_user, probe_host, run_captured, run_doctor,
+    CommandSpec, DoctorStatus, HostSnapshot, is_root_user, probe_host, run_doctor, spawn_captured,
     sudo_needs_password,
 };
 
@@ -170,10 +170,7 @@ where
     let mut args = CliArgs {
         demo: false,
         read_only: false,
-        ascii: matches!(
-            std::env::var("TERM").as_deref(),
-            Ok("dumb") | Ok("vt100") | Ok("vt220")
-        ),
+        ascii: term_prefers_ascii(),
         start_perf: false,
         theme: None,
     };
@@ -497,12 +494,38 @@ fn ensure_sudo_ticket(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::
     Ok(ok)
 }
 
+fn term_prefers_ascii() -> bool {
+    matches!(
+        std::env::var("TERM").as_deref(),
+        Ok("dumb") | Ok("vt100") | Ok("vt220")
+    ) || std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+}
+
 fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> io::Result<()> {
     let mut last_tick = Instant::now();
+    let mut running: Option<system::RunningCommand> = None;
     loop {
+        if let Some(output) = running.as_ref().and_then(|r| r.try_recv()) {
+            let mutating = running.as_ref().is_some_and(|r| r.spec.mutating);
+            running = None;
+            app.busy_label = None;
+            if mutating {
+                app.refresh_host();
+            }
+            app.apply_command_output(output);
+        } else if let Some(r) = running.as_ref() {
+            app.busy_label = Some(format!(
+                "{} ({:.1}s)",
+                r.spec.title,
+                r.started.elapsed().as_secs_f64()
+            ));
+        }
+
         terminal.draw(|f| ui::render(f, app))?;
 
-        if let Some(spec) = app.pending_exec.take() {
+        if running.is_none()
+            && let Some(spec) = app.pending_exec.take()
+        {
             if spec.interactive {
                 let code = exec_interactive(terminal, &spec)?;
                 app.refresh_host();
@@ -517,14 +540,8 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) ->
                     true
                 };
                 if can_run {
-                    app.busy_label = Some(spec.title.clone());
-                    terminal.draw(|f| ui::render(f, app))?;
-                    let output = run_captured(&spec);
-                    app.busy_label = None;
-                    if spec.mutating {
-                        app.refresh_host();
-                    }
-                    app.apply_command_output(output);
+                    app.busy_label = Some(format!("{} (0.0s)", spec.title));
+                    running = Some(spawn_captured(&spec));
                 } else {
                     app.toast = Some(("sudo authentication cancelled".into(), true));
                 }
@@ -536,8 +553,12 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) ->
             break;
         }
 
-        let tick_rate = if app.mode == ViewMode::PerfGraphs {
+        let tick_rate = if running.is_some() {
+            Duration::from_millis(80)
+        } else if app.mode == ViewMode::PerfGraphs {
             Duration::from_millis(500)
+        } else if app.modal.is_some() {
+            Duration::from_millis(5000)
         } else {
             Duration::from_millis(1000)
         };
@@ -546,10 +567,22 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) ->
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {
-            app.handle_key(key);
+            if let Some(ref r) = running {
+                if key.code == event::KeyCode::Esc
+                    || (key.modifiers.contains(event::KeyModifiers::CONTROL)
+                        && key.code == event::KeyCode::Char('c'))
+                {
+                    r.cancel();
+                    app.busy_label = Some(format!("Cancelling {}...", r.spec.title));
+                }
+            } else {
+                app.handle_key(key);
+            }
         }
         if last_tick.elapsed() >= tick_rate {
-            app.tick_perf();
+            if running.is_none() && (app.mode == ViewMode::PerfGraphs || app.modal.is_none()) {
+                app.tick_perf();
+            }
             last_tick = Instant::now();
         }
     }
@@ -749,16 +782,8 @@ mod tests {
 
         let make_fields = |mode: &str, targets: &str| {
             vec![
-                FormField {
-                    label: "Mode".into(),
-                    value: mode.into(),
-                    placeholder: String::new(),
-                },
-                FormField {
-                    label: "Targets".into(),
-                    value: targets.into(),
-                    placeholder: String::new(),
-                },
+                FormField::new("Mode", mode, ""),
+                FormField::new("Targets", targets, ""),
             ]
         };
 
@@ -833,21 +858,9 @@ mod tests {
 
         let fields = |url: &str, allow: &str| {
             vec![
-                FormField {
-                    label: "Mode".into(),
-                    value: "worker".into(),
-                    placeholder: String::new(),
-                },
-                FormField {
-                    label: "URL".into(),
-                    value: url.into(),
-                    placeholder: String::new(),
-                },
-                FormField {
-                    label: "Allow HTTP".into(),
-                    value: allow.into(),
-                    placeholder: String::new(),
-                },
+                FormField::new("Mode", "worker", ""),
+                FormField::new("URL", url, ""),
+                FormField::new("Allow HTTP", allow, ""),
             ]
         };
 
@@ -1309,5 +1322,277 @@ mod tests {
         if let Ok(out_html) = std::env::var("NOMARCHY_THEME_HTML_OUT") {
             std::fs::write(out_html, buffer_to_html(&term)).unwrap();
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn export_before_after_screenshots() {
+        let dir = std::env::var("NOMARCHY_SCREENSHOT_DIR")
+            .unwrap_or_else(|_| "/tmp/nomarchy-screenshots".to_string());
+        let prefix =
+            std::env::var("NOMARCHY_SCREENSHOT_PREFIX").unwrap_or_else(|_| "before".to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let capture = |app: &App, w: u16, h: u16, slug: &str, title: &str| {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| ui::render(f, app)).unwrap();
+            let svg = buffer_to_svg(&term, title);
+            let svg_path = format!("{}/{}-{}.svg", dir, prefix, slug);
+            std::fs::write(svg_path, svg).unwrap();
+        };
+
+        // 1. 80x24 serial-console viewport on Main Menu (Tokyo Night)
+        let mut s1 = App::new(true, false, false, false);
+        s1.theme = theme::ThemeId::TokyoNight;
+        s1.tick_perf();
+        capture(
+            &s1,
+            80,
+            24,
+            "01-serial-80x24",
+            &format!("{} · nomarchy 80x24 Main Menu (Tokyo Night)", prefix),
+        );
+
+        // 2. Destructive Confirm over Agents & Worktrees (Nord, 104x32)
+        let mut s2 = App::new(true, false, false, false);
+        s2.theme = theme::ThemeId::Nord;
+        s2.handle_key(key(KeyCode::Char('5')));
+        s2.trigger_action(menu::ActionId::RebootServer);
+        capture(
+            &s2,
+            104,
+            32,
+            "02-destructive-and-badges",
+            &format!("{} · Reboot Confirm & Write Badges (Nord 104x32)", prefix),
+        );
+
+        // 3. Setup Services & Theme Picker + Core Unit status icons (Everforest, 114x28)
+        let mut s3 = App::new(true, false, false, false);
+        s3.theme = theme::ThemeId::Everforest;
+        s3.handle_key(key(KeyCode::Char('8')));
+        s3.trigger_action(menu::ActionId::SwitchTuiTheme);
+        capture(
+            &s3,
+            114,
+            28,
+            "03-setup-and-picker",
+            &format!("{} · Setup & Theme Picker (Everforest 114x28)", prefix),
+        );
+
+        // 4. Custom DNS Form: mid-string cursor edit + IP validation (Rose Pine, 96x26)
+        let mut s4 = App::new(true, false, false, false);
+        s4.theme = theme::ThemeId::RosePine;
+        s4.handle_key(key(KeyCode::Char('8')));
+        s4.trigger_action(menu::ActionId::SetupDnsResolver);
+        for _ in 0..3 {
+            s4.handle_key(key(KeyCode::Down));
+        }
+        s4.handle_key(key(KeyCode::Enter));
+        for ch in "1.1.1.1".chars() {
+            s4.handle_key(key(KeyCode::Char(ch)));
+        }
+        s4.handle_key(key(KeyCode::Left));
+        s4.handle_key(key(KeyCode::Left));
+        s4.handle_key(key(KeyCode::Char('x')));
+        s4.handle_key(key(KeyCode::Enter));
+        capture(
+            &s4,
+            96,
+            26,
+            "04-form-dns",
+            &format!("{} · Custom DNS Form Validation (Rose Pine 96x26)", prefix),
+        );
+    }
+
+    fn rel_lum(c: ratatui::style::Color) -> f64 {
+        let ratatui::style::Color::Rgb(r, g, b) = c else {
+            return 0.0;
+        };
+        let ch = |v: u8| -> f64 {
+            let s = v as f64 / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+    }
+
+    fn contrast(a: ratatui::style::Color, b: ratatui::style::Color) -> f64 {
+        let (la, lb) = (rel_lum(a), rel_lum(b));
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn all_themes_meet_wcag_aa_contrast() {
+        for &id in theme::ThemeId::ALL {
+            let p = id.palette(false);
+            assert!(
+                contrast(p.text, p.bg) >= 7.0,
+                "{}: text/bg below AAA",
+                id.slug()
+            );
+            assert!(
+                contrast(p.subtext, p.bg) >= 4.5,
+                "{}: subtext/bg {:.2} < 4.5",
+                id.slug(),
+                contrast(p.subtext, p.bg)
+            );
+            assert!(
+                contrast(p.muted, p.bg) >= 4.5,
+                "{}: muted/bg {:.2} < 4.5",
+                id.slug(),
+                contrast(p.muted, p.bg)
+            );
+            assert!(
+                contrast(p.err, p.bg) >= 4.5,
+                "{}: err/bg {:.2} < 4.5",
+                id.slug(),
+                contrast(p.err, p.bg)
+            );
+            assert!(
+                contrast(p.badge_fg, p.ok) >= 4.5,
+                "{}: badge_fg/ok {:.2} < 4.5",
+                id.slug(),
+                contrast(p.badge_fg, p.ok)
+            );
+        }
+    }
+
+    #[test]
+    fn write_badges_mark_local_mutating_actions() {
+        let catalog = build_actions_json();
+        for id in [
+            "set-default-agent",
+            "create-worktree",
+            "remove-worktree",
+            "import-github-ssh-keys",
+        ] {
+            let entry = catalog
+                .actions
+                .iter()
+                .find(|a| a.id == id)
+                .unwrap_or_else(|| panic!("missing action {}", id));
+            assert_eq!(entry.badge, "write", "{} badge should be write", id);
+            assert!(
+                !entry.read_only_safe,
+                "{} must not be marked read_only_safe",
+                id
+            );
+            assert!(!entry.requires_sudo);
+        }
+    }
+
+    #[test]
+    fn destructive_confirm_defaults_cancel_and_keeps_buttons_visible_at_80x24() {
+        let mut app = App::new(false, false, false, false);
+        app.trigger_action(menu::ActionId::RebootServer);
+        match &app.modal {
+            Some(app::Modal::Confirm {
+                destructive,
+                focus_confirm,
+                confirm_label,
+                ..
+            }) => {
+                assert!(*destructive);
+                assert!(!*focus_confirm);
+                assert_eq!(confirm_label, "Confirm & Reboot (y)");
+            }
+            other => panic!("expected Confirm modal, got {:?}", other),
+        }
+
+        // Pressing Enter on default Cancel focus must close without queueing execution
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.modal.is_none());
+        assert!(app.pending_exec.is_none());
+
+        // Re-open CustomDns Confirm with long command and verify 80x24 does not clip buttons
+        app.trigger_action(menu::ActionId::SetupDnsResolver);
+        for _ in 0..3 {
+            app.handle_key(key(KeyCode::Down));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        for ch in "1.1.1.1#cloudflare-dns.com".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| ui::render(f, &app)).unwrap();
+        let txt = buffer_text(&term);
+        assert!(txt.contains("Confirm & Run (y)"));
+        assert!(txt.contains("Cancel (n/Esc)"));
+    }
+
+    #[test]
+    fn custom_dns_validation_and_midstring_form_cursor() {
+        let mut app = App::new(true, false, false, false);
+        app.trigger_action(menu::ActionId::SetupDnsResolver);
+        for _ in 0..3 {
+            app.handle_key(key(KeyCode::Down));
+        }
+        app.handle_key(key(KeyCode::Enter));
+
+        for ch in "1.1.1.1".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Left));
+        app.handle_key(key(KeyCode::Left));
+        app.handle_key(key(KeyCode::Char('x')));
+        // Mid-string insertion produced "1.1.1x.1"
+        app.handle_key(key(KeyCode::Enter));
+        match &app.modal {
+            Some(app::Modal::Form { fields, error, .. }) => {
+                assert_eq!(fields[0].value, "1.1.1x.1");
+                assert!(error.as_deref().unwrap_or("").contains("Invalid DNS IP"));
+            }
+            other => panic!("expected Form error, got {:?}", other),
+        }
+
+        // Clear via Ctrl+U and test valid IPv4 + DoT SNI
+        app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        for ch in "9.9.9.9#dns.quad9.net".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.modal, Some(app::Modal::Confirm { .. })));
+    }
+
+    #[test]
+    fn help_pager_filter_and_async_command_cancel() {
+        let mut app = App::new(true, false, false, false);
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.modal, Some(app::Modal::Pager { .. })));
+        app.handle_key(key(KeyCode::Char('/')));
+        for ch in "write".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        let mut term = Terminal::new(TestBackend::new(96, 26)).unwrap();
+        term.draw(|f| ui::render(f, &app)).unwrap();
+        let txt = buffer_text(&term);
+        assert!(txt.contains("[write]"));
+        assert!(txt.contains("filter: /write_"));
+
+        let out = system::run_captured(&CommandSpec::captured("True", "true", vec![]));
+        assert_eq!(out.exit_code, 0);
+
+        let running = system::spawn_captured(&CommandSpec::captured(
+            "Sleep",
+            "sh",
+            vec!["-c".into(), "sleep 5".into()],
+        ));
+        running.cancel();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut cancelled = None;
+        while Instant::now() < deadline {
+            if let Some(res) = running.try_recv() {
+                cancelled = Some(res);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let cancelled = cancelled.expect("expected prompt cancel output");
+        assert_eq!(cancelled.exit_code, 130);
     }
 }

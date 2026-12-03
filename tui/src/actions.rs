@@ -2,7 +2,8 @@ use crate::menu::ActionId;
 use crate::system::{
     CommandOutput, CommandSpec, HostSnapshot, read_role_packages, resolve_tool, which,
 };
-use crate::theme::{ThemeId, save_theme};
+use crate::theme::ThemeId;
+use std::net::IpAddr;
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -10,6 +11,24 @@ pub struct FormField {
     pub label: String,
     pub value: String,
     pub placeholder: String,
+    pub cursor: usize,
+}
+
+impl FormField {
+    pub fn new(
+        label: impl Into<String>,
+        value: impl Into<String>,
+        placeholder: impl Into<String>,
+    ) -> Self {
+        let value = value.into();
+        let cursor = value.chars().count();
+        Self {
+            label: label.into(),
+            value,
+            placeholder: placeholder.into(),
+            cursor,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +88,8 @@ pub enum ActionOutcome {
         title: String,
         body: Vec<String>,
         spec: CommandSpec,
+        confirm_label: String,
+        destructive: bool,
     },
     ShowText(CommandOutput),
     OpenForm {
@@ -91,6 +112,60 @@ pub enum ActionOutcome {
         options: Vec<(String, String)>,
     },
     SetTheme(ThemeId),
+}
+
+impl ActionOutcome {
+    pub fn confirm(title: impl Into<String>, body: Vec<String>, spec: CommandSpec) -> Self {
+        Self::Confirm {
+            title: title.into(),
+            body,
+            spec,
+            confirm_label: "Confirm & Run (y)".to_string(),
+            destructive: false,
+        }
+    }
+
+    pub fn confirm_destructive(
+        title: impl Into<String>,
+        confirm_label: impl Into<String>,
+        body: Vec<String>,
+        spec: CommandSpec,
+    ) -> Self {
+        Self::Confirm {
+            title: title.into(),
+            body,
+            spec,
+            confirm_label: confirm_label.into(),
+            destructive: true,
+        }
+    }
+}
+
+pub fn validate_dns_token(tok: &str) -> Result<(), String> {
+    let (ip_part, sni_opt) = match tok.split_once('#') {
+        Some((ip, sni)) => (ip, Some(sni)),
+        None => (tok, None),
+    };
+    if ip_part.parse::<IpAddr>().is_err() {
+        return Err(format!(
+            "Invalid DNS IP '{}': expected IPv4/IPv6 (e.g. 1.1.1.1 or 1.1.1.1#cloudflare-dns.com).",
+            tok
+        ));
+    }
+    if let Some(sni) = sni_opt
+        && (sni.is_empty()
+            || sni.starts_with('.')
+            || sni.ends_with('.')
+            || !sni
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+    {
+        return Err(format!(
+            "Invalid DoT server name in '{}': use hostname characters [a-zA-Z0-9.-].",
+            tok
+        ));
+    }
+    Ok(())
 }
 
 fn s(v: &str) -> String {
@@ -273,16 +348,17 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 vec![s("-c"), script],
             )
             .with_mutating();
-            ActionOutcome::Confirm {
-                title: "Safe Snapshot-Backed System Upgrade".into(),
-                body: vec![
+            ActionOutcome::confirm_destructive(
+                "Safe Snapshot-Backed System Upgrade",
+                "Confirm & Upgrade (y)",
+                vec![
                     format!("Upgrade command: {}", upgrade_cmd),
                     String::new(),
                     "Optionally creates a Btrfs snapper snapshot first (when snapper is configured),".into(),
                     "then runs an interactive full upgrade across Arch, pkgs.omarchy.org, & AUR repos.".into(),
                 ],
                 spec,
-            }
+            )
         }
 
         ActionId::CheckUpdates => {
@@ -381,16 +457,12 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             title: "Quick Install Package(s)".into(),
             help: "Enter space-separated Arch or AUR package names (e.g. nvtop amdgpu_top nethogs).".into(),
             fields: vec![
-                FormField {
-                    label: "Packages".into(),
-                    value: String::new(),
-                    placeholder: "nvtop amdgpu_top".into(),
-                },
-                FormField {
-                    label: "Source (pacman/yay)".into(),
-                    value: if which("yay").is_some() { s("yay") } else { s("pacman") },
-                    placeholder: "pacman or yay".into(),
-                },
+                FormField::new("Packages", "", "nvtop amdgpu_top"),
+                FormField::new(
+                    "Source (pacman/yay)",
+                    if which("yay").is_some() { "yay" } else { "pacman" },
+                    "pacman or yay",
+                ),
             ],
         },
 
@@ -431,16 +503,12 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             title: "Preview ALPM Transaction Plan".into(),
             help: "Uses lib/server/alpm-plan (libalpm) to dry-run exact add/remove JSON.".into(),
             fields: vec![
-                FormField {
-                    label: "Mode (sysupgrade/sync)".into(),
-                    value: s("sysupgrade"),
-                    placeholder: "sysupgrade or sync".into(),
-                },
-                FormField {
-                    label: "Targets (optional)".into(),
-                    value: String::new(),
-                    placeholder: "nvtop amdgpu_top (required for sync)".into(),
-                },
+                FormField::new("Mode (sysupgrade/sync)", "sysupgrade", "sysupgrade or sync"),
+                FormField::new(
+                    "Targets (optional)",
+                    "",
+                    "nvtop amdgpu_top (required for sync)",
+                ),
             ],
         },
 
@@ -501,15 +569,15 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                  echo 'Keyrings updated successfully.'; \
                  echo; read -rp 'Press Enter to return to Nomarchy...' _",
             );
-            ActionOutcome::Confirm {
-                title: "Refresh Arch & Omarchy Pacman Keyrings".into(),
-                body: vec![
+            ActionOutcome::confirm(
+                "Refresh Arch & Omarchy Pacman Keyrings",
+                vec![
                     "Runs `sudo pacman -Sy --needed archlinux-keyring omarchy-keyring`.".into(),
                     "Useful if package upgrades report expired or unknown PGP signatures.".into(),
                 ],
-                spec: CommandSpec::interactive("Refresh Pacman Keyrings", "bash", vec![s("-c"), script])
+                CommandSpec::interactive("Refresh Pacman Keyrings", "bash", vec![s("-c"), script])
                     .with_mutating(),
-            }
+            )
         }
 
         ActionId::CleanCacheAndOrphans => {
@@ -533,13 +601,13 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 ],
             )
             .with_mutating();
-            ActionOutcome::Confirm {
-                title: "Clean Package Cache & Check Orphans".into(),
-                body: vec![
+            ActionOutcome::confirm(
+                "Clean Package Cache & Check Orphans",
+                vec![
                     "Runs `sudo paccache -rk2` and interactively offers to remove any `pacman -Qtdq` orphans.".into(),
                 ],
                 spec,
-            }
+            )
         }
 
         // 3. Dev Environments & Databases
@@ -591,13 +659,13 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 ],
             )
             .with_mutating();
-            ActionOutcome::Confirm {
-                title: "Upgrade All mise Runtimes".into(),
-                body: vec![
+            ActionOutcome::confirm(
+                "Upgrade All mise Runtimes",
+                vec![
                     "Runs `mise upgrade` to update installed global language toolchains.".into(),
                 ],
                 spec,
-            }
+            )
         }
 
         ActionId::ContainerDatabases => ActionOutcome::OpenPicker {
@@ -606,10 +674,10 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             help: "Launch local dev databases bound to 127.0.0.1 with data under /data/databases.".into(),
             options: vec![
                 ("status".into(), "Inspect running database containers".into()),
-                ("postgres".into(), "PostgreSQL 17 (127.0.0.1:5432, user/pass: postgres)".into()),
+                ("postgres".into(), "PostgreSQL 17 (127.0.0.1:5432, secret in $DB_ROOT/.postgres.env)".into()),
                 ("redis".into(), "Valkey / Redis 8 (127.0.0.1:6379)".into()),
-                ("mariadb".into(), "MariaDB 11 (127.0.0.1:3306)".into()),
-                ("qdrant".into(), "Qdrant Vector DB (127.0.0.1:6333 — great for Local AI)".into()),
+                ("mariadb".into(), "MariaDB 11 (127.0.0.1:3306, secret in $DB_ROOT/.mariadb.env)".into()),
+                ("qdrant".into(), "Qdrant Vector DB v1.13.4 (127.0.0.1:6333 — great for Local AI)".into()),
             ],
         },
 
@@ -705,16 +773,16 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             );
             let spec = CommandSpec::interactive("Install / Update 0xSero Local AI", "bash", vec![s("-c"), script])
                 .with_mutating();
-            ActionOutcome::Confirm {
-                title: "Install / Update 0xSero omarchy-local-ai".into(),
-                body: vec![
+            ActionOutcome::confirm(
+                "Install / Update 0xSero omarchy-local-ai",
+                vec![
                     "Source: https://github.com/0xSero/omarchy-local-ai".into(),
                     "Target: /data/local-ai/omarchy-local-ai (or ~/.local/share/omarchy-local-ai)".into(),
                     String::new(),
                     "Clones/updates the repository and prompts before executing install.sh.".into(),
                 ],
                 spec,
-            }
+            )
         }
 
         ActionId::LocalAiRecipes => {
@@ -758,14 +826,14 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             );
             let spec = CommandSpec::interactive("Install / Update 0xSero harness-bridge", "bash", vec![s("-c"), script])
                 .with_mutating();
-            ActionOutcome::Confirm {
-                title: "Install / Update 0xSero harness-bridge".into(),
-                body: vec![
+            ActionOutcome::confirm(
+                "Install / Update 0xSero harness-bridge",
+                vec![
                     "Source: https://github.com/0xSero/harness-bridge".into(),
                     "Bridges local AI inference endpoints into coding agent harnesses.".into(),
                 ],
                 spec,
-            }
+            )
         }
 
         ActionId::GpuRuntimeDetect => {
@@ -803,16 +871,16 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             );
             let spec = CommandSpec::interactive("Install Inference Role Stack", "bash", vec![s("-c"), cmd])
                 .with_mutating();
-            ActionOutcome::Confirm {
-                title: "Install Inference Role Packages".into(),
-                body: vec![
+            ActionOutcome::confirm(
+                "Install Inference Role Packages",
+                vec![
                     format!("Packages: {}", pkg_str),
                     String::new(),
                     "Note: Base Nomarchy keeps Docker out of server-base/agent-worker;".into(),
                     "this installs the inference role overlay (Docker + GPU monitors + Caddy).".into(),
                 ],
                 spec,
-            }
+            )
         }
 
         ActionId::EgressStatus => {
@@ -836,24 +904,23 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             title: "Configure Egress Mode (/etc/omarchy-egress/worker.env)".into(),
             help: "Set Mode to 'local' (removes worker.env) or 'worker' (writes remote AI URL).".into(),
             fields: vec![
-                FormField {
-                    label: "Mode (local/worker)".into(),
-                    value: if host.egress_mode == "remote-worker" { s("worker") } else { s("local") },
-                    placeholder: "local or worker".into(),
-                },
-                FormField {
-                    label: "Remote AI URL".into(),
-                    value: host
-                        .egress_remote_url
+                FormField::new(
+                    "Mode (local/worker)",
+                    if host.egress_mode == "remote-worker" { "worker" } else { "local" },
+                    "local or worker",
+                ),
+                FormField::new(
+                    "Remote AI URL",
+                    host.egress_remote_url
                         .clone()
                         .unwrap_or_else(|| s("http://127.0.0.1:18400")),
-                    placeholder: "https://ai.tailnet.ts.net".into(),
-                },
-                FormField {
-                    label: "Allow HTTP (0/1)".into(),
-                    value: s("1"),
-                    placeholder: "0 for HTTPS-only, 1 for LAN/loopback HTTP".into(),
-                },
+                    "https://ai.tailnet.ts.net",
+                ),
+                FormField::new(
+                    "Allow HTTP (0/1)",
+                    "1",
+                    "0 for HTTPS-only, 1 for LAN/loopback HTTP",
+                ),
             ],
         },
 
@@ -871,13 +938,13 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             let spec = CommandSpec::captured("Validate & Restart Egress Broker", "bash", vec![s("-c"), script])
                 .with_sudo()
                 .with_mutating();
-            ActionOutcome::Confirm {
-                title: "Validate Caddyfile & Restart Egress Broker".into(),
-                body: vec![
+            ActionOutcome::confirm(
+                "Validate Caddyfile & Restart Egress Broker",
+                vec![
                     "Validates the active Caddyfile and restarts omarchy-egress-caddy.service.".into(),
                 ],
                 spec,
-            }
+            )
         }
 
         ActionId::TailEgressLogs => ActionOutcome::RunCommand(CommandSpec::captured(
@@ -958,7 +1025,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 ChecklistOption {
                     id: "opencode".into(),
                     label: "OpenCode (opencode)".into(),
-                    detail: "yay -S --needed opencode (or curl install script)".into(),
+                    detail: "yay -S --needed opencode (prompts & previews fallback script if yay absent)".into(),
                     checked: false,
                 },
                 ChecklistOption {
@@ -1052,21 +1119,9 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 title: "Create Fast Git Worktree (omarchy-worktree)".into(),
                 help: "Creates a worktree under /data/workspaces with fsmonitor & untrackedCache.".into(),
                 fields: vec![
-                    FormField {
-                        label: "Source Repo Path".into(),
-                        value: default_repo,
-                        placeholder: "/data/workspaces/myrepo".into(),
-                    },
-                    FormField {
-                        label: "Worktree Name".into(),
-                        value: String::new(),
-                        placeholder: "agent-task-1".into(),
-                    },
-                    FormField {
-                        label: "Git Ref".into(),
-                        value: s("HEAD"),
-                        placeholder: "HEAD or main".into(),
-                    },
+                    FormField::new("Source Repo Path", default_repo, "/data/workspaces/myrepo"),
+                    FormField::new("Worktree Name", "", "agent-task-1"),
+                    FormField::new("Git Ref", "HEAD", "HEAD or main"),
                 ],
             }
         }
@@ -1082,16 +1137,8 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 title: "Remove Git Worktree (omarchy-worktree)".into(),
                 help: "Stops fsmonitor--daemon cleanly, removes worktree & deletes branch.".into(),
                 fields: vec![
-                    FormField {
-                        label: "Source Repo Path".into(),
-                        value: default_repo,
-                        placeholder: "/data/workspaces/myrepo".into(),
-                    },
-                    FormField {
-                        label: "Worktree Name".into(),
-                        value: String::new(),
-                        placeholder: "agent-task-1".into(),
-                    },
+                    FormField::new("Source Repo Path", default_repo, "/data/workspaces/myrepo"),
+                    FormField::new("Worktree Name", "", "agent-task-1"),
                 ],
             }
         }
@@ -1149,11 +1196,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 kind: FormKind::LaunchLazygit,
                 title: "Open lazygit in Workspace".into(),
                 help: "Enter the git repository or worktree directory to open in lazygit.".into(),
-                fields: vec![FormField {
-                    label: "Repository Path".into(),
-                    value: default_dir,
-                    placeholder: "/data/workspaces/myrepo".into(),
-                }],
+                fields: vec![FormField::new("Repository Path", default_dir, "/data/workspaces/myrepo")],
             }
         }
 
@@ -1220,16 +1263,16 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             let spec = CommandSpec::captured("Apply Cgroup Limits & Reload", "bash", vec![s("-c"), script])
                 .with_sudo()
                 .with_mutating();
-            ActionOutcome::Confirm {
-                title: "Apply Topology-Scaled Cgroup v2 Limits".into(),
-                body: vec![
+            ActionOutcome::confirm(
+                "Apply Topology-Scaled Cgroup v2 Limits",
+                vec![
                     format!("Active roles: {}", roles_csv),
                     format!("Topology:     {} vCPU / {} MiB RAM", host.cpu_cores, host.mem_total_mib),
                     String::new(),
                     "Writes /etc/systemd/system/omarchy*.slice.d/10-limits.conf and runs systemctl daemon-reload.".into(),
                 ],
                 spec,
-            }
+            )
         }
 
         ActionId::LiveSliceTelemetry => {
@@ -1273,16 +1316,16 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                    lsinitcpio -l --cpio /boot/EFI/BOOT/BOOTX64.EFI | grep -E '50-udev-default|90-omarchy-server-devices' || true; \
                  fi",
             );
-            ActionOutcome::Confirm {
-                title: "Rebuild Direct UKI & Verify Lockdown Hook".into(),
-                body: vec![
+            ActionOutcome::confirm(
+                "Rebuild Direct UKI & Verify Lockdown Hook",
+                vec![
                     "Runs `sudo mkinitcpio -P` to rebuild the direct BOOTX64.EFI UKI".into(),
                     "and verifies omarchy-device-lockdown rules are embedded inside the initramfs.".into(),
                 ],
-                spec: CommandSpec::captured("Rebuild Direct UKI", "bash", vec![s("-c"), script])
+                CommandSpec::captured("Rebuild Direct UKI", "bash", vec![s("-c"), script])
                     .with_sudo()
                     .with_mutating(),
-            }
+            )
         }
 
         // 7. Security, Lockdown & NBDE
@@ -1319,15 +1362,15 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             )
             .with_sudo()
             .with_mutating();
-            ActionOutcome::Confirm {
-                title: "Re-sync Zero-0666 Device Lockdown".into(),
-                body: vec![
+            ActionOutcome::confirm(
+                "Re-sync Zero-0666 Device Lockdown",
+                vec![
                     "Regenerates shadowed /etc/udev/rules.d/50-udev-default.rules and".into(),
                     "/etc/tmpfiles.d/static-nodes-permissions.conf with 0660 permissions,".into(),
                     "then reloads udev/tmpfiles and audits live /dev/* nodes.".into(),
                 ],
                 spec,
-            }
+            )
         }
 
         ActionId::InspectDeviceNodes => {
@@ -1382,11 +1425,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             kind: FormKind::ImportGithubKeys,
             title: "Import SSH Public Keys from GitHub".into(),
             help: "Fetches https://github.com/<username>.keys and appends unique keys to ~/.ssh/authorized_keys.".into(),
-            fields: vec![FormField {
-                label: "GitHub Username".into(),
-                value: String::new(),
-                placeholder: "octocat".into(),
-            }],
+            fields: vec![FormField::new("GitHub Username", "", "octocat")],
         },
 
         ActionId::SudoPolicyAndPassword => ActionOutcome::OpenPicker {
@@ -1505,13 +1544,13 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 ],
             )
             .with_mutating();
-            ActionOutcome::Confirm {
-                title: "Run tailscale up".into(),
-                body: vec![
+            ActionOutcome::confirm(
+                "Run tailscale up",
+                vec![
                     "Launches interactive `sudo tailscale up` to authenticate or reconnect this node.".into(),
                 ],
                 spec,
-            }
+            )
         }
 
         ActionId::NetworkOverview => {
@@ -1587,11 +1626,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             kind: FormKind::SnapperCreate,
             title: "Create Btrfs Snapshot (snapper)".into(),
             help: "Creates a labeled single snapshot on the root snapper config.".into(),
-            fields: vec![FormField {
-                label: "Description".into(),
-                value: s("nomarchy-manual"),
-                placeholder: "pre-upgrade".into(),
-            }],
+            fields: vec![FormField::new("Description", "nomarchy-manual", "pre-upgrade")],
         },
 
         ActionId::ResticBackups => ActionOutcome::OpenPicker {
@@ -1643,41 +1678,43 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             )
             .with_sudo()
             .with_mutating();
-            ActionOutcome::Confirm {
-                title: format!("Switch Maintenance Mode to '{}'", next_state),
-                body: vec![
+            ActionOutcome::confirm(
+                format!("Switch Maintenance Mode to '{}'", next_state),
+                vec![
                     format!("Current state: {}", host.maintenance_state),
                     format!("New state:     {}", next_state),
                     String::new(),
                     "Updates /var/lib/omarchy/state/maintenance/state.json atomically.".into(),
                 ],
                 spec,
-            }
+            )
         }
 
-        ActionId::RebootServer => ActionOutcome::Confirm {
-            title: "Confirm Server Reboot".into(),
-            body: vec![
+        ActionId::RebootServer => ActionOutcome::confirm_destructive(
+            "Confirm Server Reboot",
+            "Confirm & Reboot (y)",
+            vec![
                 format!("Host: {}", host.hostname),
                 String::new(),
                 "This will immediately run `sudo systemctl reboot` and drop SSH sessions.".into(),
             ],
-            spec: CommandSpec::captured("Reboot Server", "systemctl", vec![s("reboot")])
+            CommandSpec::captured("Reboot Server", "systemctl", vec![s("reboot")])
                 .with_sudo()
                 .with_mutating(),
-        },
+        ),
 
-        ActionId::PoweroffServer => ActionOutcome::Confirm {
-            title: "Confirm Server Poweroff".into(),
-            body: vec![
+        ActionId::PoweroffServer => ActionOutcome::confirm_destructive(
+            "Confirm Server Poweroff",
+            "Confirm & Poweroff (y)",
+            vec![
                 format!("Host: {}", host.hostname),
                 String::new(),
                 "This will immediately run `sudo systemctl poweroff`.".into(),
             ],
-            spec: CommandSpec::captured("Poweroff Server", "systemctl", vec![s("poweroff")])
+            CommandSpec::captured("Poweroff Server", "systemctl", vec![s("poweroff")])
                 .with_sudo()
                 .with_mutating(),
-        },
+        ),
     }
 }
 
@@ -1774,15 +1811,15 @@ pub fn submit_form(kind: &FormKind, fields: &[FormField]) -> Result<ActionOutcom
                      systemctl restart omarchy-egress-caddy.service && \
                      echo 'Switched to local-router mode and restarted omarchy-egress-caddy.'",
                 );
-                Ok(ActionOutcome::Confirm {
-                    title: "Switch Egress to Local Router Mode".into(),
-                    body: vec![
+                Ok(ActionOutcome::confirm(
+                    "Switch Egress to Local Router Mode",
+                    vec![
                         "Removes /etc/omarchy-egress/worker.env and restarts omarchy-egress-caddy.".into(),
                     ],
-                    spec: CommandSpec::captured("Configure Egress (local)", "bash", vec![s("-c"), script])
+                    CommandSpec::captured("Configure Egress (local)", "bash", vec![s("-c"), script])
                         .with_sudo()
                         .with_mutating(),
-                })
+                ))
             } else if mode == "worker" {
                 if url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
                     return Err("Remote AI URL must start with http:// or https://".into());
@@ -1815,18 +1852,18 @@ pub fn submit_form(kind: &FormKind, fields: &[FormField]) -> Result<ActionOutcom
                     insecure,
                     sh_quote(url)
                 );
-                Ok(ActionOutcome::Confirm {
-                    title: "Switch Egress to Remote Worker Mode".into(),
-                    body: vec![
+                Ok(ActionOutcome::confirm(
+                    "Switch Egress to Remote Worker Mode",
+                    vec![
                         format!("Remote AI URL: {}", url),
                         format!("Allow HTTP:    {}", insecure),
                         String::new(),
                         "Validates Caddyfile.worker against staging env first, writes /etc/omarchy-egress/worker.env atomically, and restarts omarchy-egress-caddy.".into(),
                     ],
-                    spec: CommandSpec::captured("Configure Egress (worker)", "bash", vec![s("-c"), script])
+                    CommandSpec::captured("Configure Egress (worker)", "bash", vec![s("-c"), script])
                         .with_sudo()
                         .with_mutating(),
-                })
+                ))
             } else {
                 Err("Mode must be 'local' or 'worker'.".into())
             }
@@ -1864,21 +1901,22 @@ pub fn submit_form(kind: &FormKind, fields: &[FormField]) -> Result<ActionOutcom
                 "bin/omarchy-worktree",
                 "omarchy-worktree",
             );
-            Ok(ActionOutcome::Confirm {
-                title: format!("Confirm Worktree Removal: {}", name),
-                body: vec![
+            Ok(ActionOutcome::confirm_destructive(
+                format!("Confirm Worktree Removal: {}", name),
+                "Confirm & Delete (y)",
+                vec![
                     format!("Repo:     {}", repo),
                     format!("Worktree: {}", name),
                     String::new(),
                     "Force-removes the worktree, stops fsmonitor--daemon, and deletes its branch.".into(),
                 ],
-                spec: CommandSpec::captured(
+                CommandSpec::captured(
                     format!("Remove Worktree '{}'", name),
                     wt,
                     vec![s("remove"), repo.to_string(), name.to_string()],
                 )
                 .with_mutating(),
-            })
+            ))
         }
 
         FormKind::LaunchLazygit => {
@@ -1917,15 +1955,15 @@ pub fn submit_form(kind: &FormKind, fields: &[FormField]) -> Result<ActionOutcom
                 sh_quote(&url),
                 user
             );
-            Ok(ActionOutcome::Confirm {
-                title: format!("Import SSH Keys from github.com/{}", user),
-                body: vec![
+            Ok(ActionOutcome::confirm(
+                format!("Import SSH Keys from github.com/{}", user),
+                vec![
                     format!("URL: {}", url),
                     "Appends deduplicated public keys into ~/.ssh/authorized_keys (mode 0600).".into(),
                 ],
-                spec: CommandSpec::captured("Import GitHub SSH Keys", "bash", vec![s("-c"), script])
+                CommandSpec::captured("Import GitHub SSH Keys", "bash", vec![s("-c"), script])
                     .with_mutating(),
-            })
+            ))
         }
 
         FormKind::SnapperCreate => {
@@ -1945,26 +1983,31 @@ pub fn submit_form(kind: &FormKind, fields: &[FormField]) -> Result<ActionOutcom
         }
 
         FormKind::CustomDns => {
-            let dns = fields[0].value.trim();
-            if dns.is_empty() {
+            let raw = fields[0].value.trim();
+            if raw.is_empty() {
                 return Err("Enter at least one DNS server IP (space-separated).".into());
             }
+            let tokens: Vec<&str> = raw.split_whitespace().collect();
+            for tok in &tokens {
+                validate_dns_token(tok)?;
+            }
+            let dns = tokens.join(" ");
             let script = format!(
                 "mkdir -p /etc/systemd/resolved.conf.d && \
                  printf '[Resolve]\\nDNS=%s\\nDNSOverTLS=opportunistic\\n' {} > /etc/systemd/resolved.conf.d/20-nomarchy-dns.conf && \
                  systemctl restart systemd-resolved && resolvectl status --no-pager | head -n 20",
-                sh_quote(dns)
+                sh_quote(&dns)
             );
-            Ok(ActionOutcome::Confirm {
-                title: "Apply Custom DNS Resolver".into(),
-                body: vec![
+            Ok(ActionOutcome::confirm(
+                "Apply Custom DNS Resolver",
+                vec![
                     format!("DNS={}", dns),
                     "Writes /etc/systemd/resolved.conf.d/20-nomarchy-dns.conf and restarts systemd-resolved.".into(),
                 ],
-                spec: CommandSpec::captured("Configure Custom DNS", "bash", vec![s("-c"), script])
+                CommandSpec::captured("Configure Custom DNS", "bash", vec![s("-c"), script])
                     .with_sudo()
                     .with_mutating(),
-            })
+            ))
         }
 
         FormKind::SetHostname => {
@@ -1976,17 +2019,17 @@ pub fn submit_form(kind: &FormKind, fields: &[FormField]) -> Result<ActionOutcom
             {
                 return Err("Hostname must contain only letters, digits, hyphens, or dots.".into());
             }
-            Ok(ActionOutcome::Confirm {
-                title: format!("Set Hostname -> {}", name),
-                body: vec![format!("Runs `sudo hostnamectl set-hostname {}`.", name)],
-                spec: CommandSpec::captured(
+            Ok(ActionOutcome::confirm(
+                format!("Set Hostname -> {}", name),
+                vec![format!("Runs `sudo hostnamectl set-hostname {}`.", name)],
+                CommandSpec::captured(
                     "Set Hostname",
                     "hostnamectl",
                     vec![s("set-hostname"), name.to_string()],
                 )
                 .with_sudo()
                 .with_mutating(),
-            })
+            ))
         }
 
         FormKind::ResticRun => {
@@ -2040,17 +2083,17 @@ pub fn submit_checklist(
                 calc = sh_quote(&calc),
                 roles = sh_quote(&roles_csv)
             );
-            Ok(ActionOutcome::Confirm {
-                title: "Apply Server Roles & Recalculate Slices".into(),
-                body: vec![
+            Ok(ActionOutcome::confirm(
+                "Apply Server Roles & Recalculate Slices",
+                vec![
                     format!("New /etc/omarchy-server-roles: {}", roles_csv),
                     String::new(),
                     "Validates limits first, writes /etc/omarchy-server-roles atomically, applies slice drop-ins, and reloads systemd.".into(),
                 ],
-                spec: CommandSpec::captured("Update Server Roles", "bash", vec![s("-c"), script])
+                CommandSpec::captured("Update Server Roles", "bash", vec![s("-c"), script])
                     .with_sudo()
                     .with_mutating(),
-            })
+            ))
         }
 
         ChecklistKind::RolePackages => {
@@ -2069,18 +2112,18 @@ pub fn submit_checklist(
                 "{} -S --needed {}; echo; read -rp 'Press Enter to return to Nomarchy...' _",
                 installer, joined
             );
-            Ok(ActionOutcome::Confirm {
-                title: format!("Install {} Role Package(s)", pkgs.len()),
-                body: vec![
+            Ok(ActionOutcome::confirm(
+                format!("Install {} Role Package(s)", pkgs.len()),
+                vec![
                     format!(
                         "Roles: {}",
                         selected.iter().map(|o| o.id.as_str()).collect::<Vec<_>>().join(", ")
                     ),
                     format!("Packages: {}", pkgs.join(" ")),
                 ],
-                spec: CommandSpec::interactive("Install Role Packages", "bash", vec![s("-c"), cmd])
+                CommandSpec::interactive("Install Role Packages", "bash", vec![s("-c"), cmd])
                     .with_mutating(),
-            })
+            ))
         }
 
         ChecklistKind::InstallAgentCli => {
@@ -2096,7 +2139,18 @@ pub fn submit_checklist(
                 ),
                 "opencode" => (
                     "Install OpenCode CLI",
-                    "if command -v yay >/dev/null 2>&1; then yay -S --needed opencode; else curl -fsSL https://opencode.ai/install | bash; fi; echo; read -rp 'Press Enter to return...' _",
+                    "if command -v yay >/dev/null 2>&1; then yay -S --needed opencode; else \
+                     echo 'yay not found. Fallback downloads https://opencode.ai/install.'; \
+                     read -rp 'Download and preview fallback script before executing? [y/N] ' ok; \
+                     if [[ $ok =~ ^[Yy]$ ]]; then \
+                       tmp=$(mktemp /tmp/opencode-install.XXXXXX.sh); \
+                       trap 'rm -f \"$tmp\"' EXIT; \
+                       curl -fsSL https://opencode.ai/install -o \"$tmp\"; \
+                       echo \"--- Script preview ($tmp, first 20 lines) ---\"; \
+                       head -n 20 \"$tmp\"; \
+                       read -rp 'Execute this downloaded script now? [y/N] ' run_ok; \
+                       if [[ $run_ok =~ ^[Yy]$ ]]; then bash \"$tmp\"; fi; \
+                     fi; fi; echo; read -rp 'Press Enter to return...' _",
                 ),
                 "herdr-core" => (
                     "Install herdr-core",
@@ -2108,14 +2162,14 @@ pub fn submit_checklist(
                 ),
                 _ => return Err("Unknown agent CLI option.".into()),
             };
-            Ok(ActionOutcome::Confirm {
-                title: title.into(),
-                body: vec![
+            Ok(ActionOutcome::confirm(
+                title,
+                vec![
                     format!("Selected harness: {}", selected[0].label),
                     format!("Installer: {}", selected[0].detail),
                 ],
-                spec: CommandSpec::interactive(title, "bash", vec![s("-c"), s(cmd)]).with_mutating(),
-            })
+                CommandSpec::interactive(title, "bash", vec![s("-c"), s(cmd)]).with_mutating(),
+            ))
         }
 
         ChecklistKind::InstallDevRuntimes => {
@@ -2146,15 +2200,15 @@ pub fn submit_checklist(
                 "mise use --global {} && mise ls; echo; read -rp 'Press Enter to return to Nomarchy...' _",
                 joined
             );
-            Ok(ActionOutcome::Confirm {
-                title: format!("Install {} Language Runtime(s) via mise", specs.len()),
-                body: vec![
+            Ok(ActionOutcome::confirm(
+                format!("Install {} Language Runtime(s) via mise", specs.len()),
+                vec![
                     format!("Command: mise use --global {}", joined),
                     "Installs and activates global runtimes for the current user.".into(),
                 ],
-                spec: CommandSpec::interactive("Install mise Runtimes", "bash", vec![s("-c"), cmd])
+                CommandSpec::interactive("Install mise Runtimes", "bash", vec![s("-c"), cmd])
                     .with_mutating(),
-            })
+            ))
         }
 
         ChecklistKind::InstallDevCliTools => {
@@ -2165,12 +2219,12 @@ pub fn submit_checklist(
                 "{} -S --needed {}; echo; read -rp 'Press Enter to return to Nomarchy...' _",
                 installer, joined
             );
-            Ok(ActionOutcome::Confirm {
-                title: format!("Install {} Dev CLI Tool(s)", pkgs.len()),
-                body: vec![format!("Packages: {}", pkgs.join(" "))],
-                spec: CommandSpec::interactive("Install Dev CLI Tools", "bash", vec![s("-c"), cmd])
+            Ok(ActionOutcome::confirm(
+                format!("Install {} Dev CLI Tool(s)", pkgs.len()),
+                vec![format!("Packages: {}", pkgs.join(" "))],
+                CommandSpec::interactive("Install Dev CLI Tools", "bash", vec![s("-c"), cmd])
                     .with_mutating(),
-            })
+            ))
         }
     }
 }
@@ -2203,17 +2257,25 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
             ))),
             "restart" | "start" | "stop" => {
                 let verb = selected_id.to_string();
-                Some(ActionOutcome::Confirm {
-                    title: format!("Confirm systemctl {} {}", verb, unit),
-                    body: vec![format!("Runs: sudo systemctl {} {}", verb, unit)],
-                    spec: CommandSpec::captured(
-                        format!("{} {}", verb, unit),
-                        "systemctl",
-                        vec![verb, unit.clone()],
-                    )
-                    .with_sudo()
-                    .with_mutating(),
-                })
+                let title = format!("Confirm systemctl {} {}", verb, unit);
+                let body = vec![format!("Runs: sudo systemctl {} {}", verb, unit)];
+                let spec = CommandSpec::captured(
+                    format!("{} {}", verb, unit),
+                    "systemctl",
+                    vec![verb.clone(), unit.clone()],
+                )
+                .with_sudo()
+                .with_mutating();
+                if verb == "stop" || (verb == "restart" && unit == "sshd") {
+                    Some(ActionOutcome::confirm_destructive(
+                        title,
+                        format!("Confirm & {} (y)", verb),
+                        body,
+                        spec,
+                    ))
+                } else {
+                    Some(ActionOutcome::confirm(title, body, spec))
+                }
             }
             _ => None,
         },
@@ -2265,24 +2327,40 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                     ],
                 )));
             }
-            let (cname, run_args) = match selected_id {
+            let (cname, secret_env, run_args) = match selected_id {
                 "postgres" => (
                     "nomarchy-db-postgres",
-                    "run -d --name nomarchy-db-postgres --restart unless-stopped -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres -v \"$DB_ROOT/postgres:/var/lib/postgresql/data\" postgres:17-alpine",
+                    Some(("POSTGRES_PASSWORD", "$DB_ROOT/.postgres.env")),
+                    "run -d --name nomarchy-db-postgres --restart unless-stopped -p 127.0.0.1:5432:5432 --env-file \"$DB_ROOT/.postgres.env\" -v \"$DB_ROOT/postgres:/var/lib/postgresql/data\" postgres:17-alpine",
                 ),
                 "redis" => (
                     "nomarchy-db-valkey",
+                    None,
                     "run -d --name nomarchy-db-valkey --restart unless-stopped -p 127.0.0.1:6379:6379 -v \"$DB_ROOT/valkey:/data\" valkey/valkey:8-alpine",
                 ),
                 "mariadb" => (
                     "nomarchy-db-mariadb",
-                    "run -d --name nomarchy-db-mariadb --restart unless-stopped -p 127.0.0.1:3306:3306 -e MARIADB_ROOT_PASSWORD=mariadb -v \"$DB_ROOT/mariadb:/var/lib/mysql\" mariadb:11",
+                    Some(("MARIADB_ROOT_PASSWORD", "$DB_ROOT/.mariadb.env")),
+                    "run -d --name nomarchy-db-mariadb --restart unless-stopped -p 127.0.0.1:3306:3306 --env-file \"$DB_ROOT/.mariadb.env\" -v \"$DB_ROOT/mariadb:/var/lib/mysql\" mariadb:11",
                 ),
                 "qdrant" => (
                     "nomarchy-db-qdrant",
-                    "run -d --name nomarchy-db-qdrant --restart unless-stopped -p 127.0.0.1:6333:6333 -v \"$DB_ROOT/qdrant:/qdrant/storage\" qdrant/qdrant:latest",
+                    None,
+                    "run -d --name nomarchy-db-qdrant --restart unless-stopped -p 127.0.0.1:6333:6333 -v \"$DB_ROOT/qdrant:/qdrant/storage\" qdrant/qdrant:v1.13.4",
                 ),
                 _ => return None,
+            };
+            let env_setup = match secret_env {
+                Some((var, env_path)) => format!(
+                    "if [ ! -f \"{env_path}\" ]; then \
+                       umask 077 && pw=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n') && \
+                       printf '%s=%s\\n' '{var}' \"$pw\" > \"{env_path}\"; \
+                       echo \"Generated 0600 secret env in {env_path}\"; \
+                     fi; ",
+                    var = var,
+                    env_path = env_path
+                ),
+                None => String::new(),
             };
             let cmd = format!(
                 "if {{ [ -d /data/databases ] && [ -w /data/databases ]; }} || {{ [ ! -e /data/databases ] && [ -d /data ] && [ -w /data ]; }}; then \
@@ -2291,6 +2369,7 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                    DB_ROOT=\"$HOME/.local/share/nomarchy/databases\"; \
                  fi; \
                  mkdir -p \"$DB_ROOT/{sub}\"; \
+                 {env_setup}\
                  if {rt} ps -a --format '{{{{.Names}}}}' | grep -qx {cname}; then \
                    {rt} start {cname}; \
                  else \
@@ -2299,19 +2378,24 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                  {rt} ps --filter name={cname}; \
                  echo; read -rp 'Press Enter to return to Nomarchy...' _",
                 sub = selected_id,
+                env_setup = env_setup,
                 rt = rt,
                 cname = cname,
                 args = run_args
             );
-            Some(ActionOutcome::Confirm {
-                title: format!("Start {} Container ({})", selected_id, rt),
-                body: vec![
-                    format!("Container: {} (bound to 127.0.0.1 only)", cname),
-                    format!("Runtime:   {}", rt),
-                ],
-                spec: CommandSpec::interactive(format!("Start {}", cname), "bash", vec![s("-c"), cmd])
+            let mut body = vec![
+                format!("Container: {} (bound to 127.0.0.1 only)", cname),
+                format!("Runtime:   {}", rt),
+            ];
+            if let Some((_, env_path)) = secret_env {
+                body.push(format!("Secret env: {} (mode 0600, auto-generated)", env_path));
+            }
+            Some(ActionOutcome::confirm(
+                format!("Start {} Container ({})", selected_id, rt),
+                body,
+                CommandSpec::interactive(format!("Start {}", cname), "bash", vec![s("-c"), cmd])
                     .with_mutating(),
-            })
+            ))
         }
 
         PickerKind::DefaultAgent => {
@@ -2376,13 +2460,13 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                  echo \"Set all CPUs to governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor)\"",
                 sh_quote(&gov)
             );
-            Some(ActionOutcome::Confirm {
-                title: format!("Set CPU Governor -> {}", gov),
-                body: vec![format!("Writes '{}' to all cpu*/cpufreq/scaling_governor nodes.", gov)],
-                spec: CommandSpec::captured(format!("Set CPU Governor ({})", gov), "bash", vec![s("-c"), script])
+            Some(ActionOutcome::confirm(
+                format!("Set CPU Governor -> {}", gov),
+                vec![format!("Writes '{}' to all cpu*/cpufreq/scaling_governor nodes.", gov)],
+                CommandSpec::captured(format!("Set CPU Governor ({})", gov), "bash", vec![s("-c"), script])
                     .with_sudo()
                     .with_mutating(),
-            })
+            ))
         }
 
         PickerKind::SudoPolicy => match selected_id {
@@ -2398,13 +2482,13 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                 )
                 .with_sudo(),
             )),
-            "require-pw" => Some(ActionOutcome::Confirm {
-                title: "Require Password for %wheel Sudo".into(),
-                body: vec![
+            "require-pw" => Some(ActionOutcome::confirm(
+                "Require Password for %wheel Sudo",
+                vec![
                     "Writes `%wheel ALL=(ALL:ALL) ALL` atomically after `visudo -cf`.".into(),
                     "Refuses if the current user's login password is locked (L/NP).".into(),
                 ],
-                spec: CommandSpec::captured(
+                CommandSpec::captured(
                     "Require Sudo Password",
                     "bash",
                     vec![
@@ -2424,13 +2508,14 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                 )
                 .with_sudo()
                 .with_mutating(),
-            }),
-            "nopasswd" => Some(ActionOutcome::Confirm {
-                title: "Enable Passwordless %wheel Sudo".into(),
-                body: vec![
+            )),
+            "nopasswd" => Some(ActionOutcome::confirm_destructive(
+                "Enable Passwordless %wheel Sudo",
+                "Confirm & Enable NOPASSWD (y)",
+                vec![
                     "Writes `%wheel ALL=(ALL:ALL) NOPASSWD: ALL` atomically after `visudo -cf`.".into(),
                 ],
-                spec: CommandSpec::captured(
+                CommandSpec::captured(
                     "Enable NOPASSWD Sudo",
                     "bash",
                     vec![
@@ -2445,7 +2530,7 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                 )
                 .with_sudo()
                 .with_mutating(),
-            }),
+            )),
             "passwd" => Some(ActionOutcome::RunCommand(
                 CommandSpec::interactive("Change User Password", "passwd", vec![]).with_mutating(),
             )),
@@ -2453,12 +2538,12 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
         },
 
         PickerKind::DnsPreset => match selected_id {
-            "dhcp" => Some(ActionOutcome::Confirm {
-                title: "Reset DNS to DHCP Default".into(),
-                body: vec![
+            "dhcp" => Some(ActionOutcome::confirm(
+                "Reset DNS to DHCP Default",
+                vec![
                     "Removes /etc/systemd/resolved.conf.d/20-nomarchy-dns.conf and restarts systemd-resolved.".into(),
                 ],
-                spec: CommandSpec::captured(
+                CommandSpec::captured(
                     "Reset DNS to DHCP",
                     "bash",
                     vec![
@@ -2468,13 +2553,13 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                 )
                 .with_sudo()
                 .with_mutating(),
-            }),
-            "cloudflare" => Some(ActionOutcome::Confirm {
-                title: "Set DNS -> Cloudflare DoT (1.1.1.1)".into(),
-                body: vec![
+            )),
+            "cloudflare" => Some(ActionOutcome::confirm(
+                "Set DNS -> Cloudflare DoT (1.1.1.1)",
+                vec![
                     "Configures Cloudflare 1.1.1.1 / 1.0.0.1 with DNSOverTLS=opportunistic.".into(),
                 ],
-                spec: CommandSpec::captured(
+                CommandSpec::captured(
                     "Set Cloudflare DNS",
                     "bash",
                     vec![
@@ -2484,13 +2569,13 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                 )
                 .with_sudo()
                 .with_mutating(),
-            }),
-            "quad9" => Some(ActionOutcome::Confirm {
-                title: "Set DNS -> Quad9 DoT (9.9.9.9)".into(),
-                body: vec![
+            )),
+            "quad9" => Some(ActionOutcome::confirm(
+                "Set DNS -> Quad9 DoT (9.9.9.9)",
+                vec![
                     "Configures Quad9 9.9.9.9 / 149.112.112.112 with DNSOverTLS=opportunistic.".into(),
                 ],
-                spec: CommandSpec::captured(
+                CommandSpec::captured(
                     "Set Quad9 DNS",
                     "bash",
                     vec![
@@ -2500,16 +2585,12 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                 )
                 .with_sudo()
                 .with_mutating(),
-            }),
+            )),
             "custom" => Some(ActionOutcome::OpenForm {
                 kind: FormKind::CustomDns,
                 title: "Custom DNS Servers".into(),
-                help: "Enter space-separated DNS server IPs (e.g. 100.100.100.100 or 1.1.1.1 8.8.8.8).".into(),
-                fields: vec![FormField {
-                    label: "DNS IPs".into(),
-                    value: String::new(),
-                    placeholder: "1.1.1.1 9.9.9.9".into(),
-                }],
+                help: "Enter space-separated DNS IPs (e.g. 1.1.1.1#cloudflare-dns.com 9.9.9.9).".into(),
+                fields: vec![FormField::new("DNS IPs", "", "1.1.1.1 9.9.9.9")],
             }),
             _ => None,
         },
@@ -2519,11 +2600,7 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                 kind: FormKind::SetHostname,
                 title: "Set Server Hostname".into(),
                 help: "Updates the static hostname via hostnamectl.".into(),
-                fields: vec![FormField {
-                    label: "New Hostname".into(),
-                    value: String::new(),
-                    placeholder: "nomarchy-node01".into(),
-                }],
+                fields: vec![FormField::new("New Hostname", "", "nomarchy-node01")],
             }),
             "shell" => Some(ActionOutcome::OpenPicker {
                 kind: PickerKind::SwitchShell,
@@ -2556,17 +2633,16 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                     sh_quote(selected_id)
                 )
             };
-            Some(ActionOutcome::Confirm {
-                title: format!("Switch Login Shell -> {}", selected_id),
-                body: vec![format!("Runs chsh -s {} (installing package first if missing).", selected_id)],
-                spec: CommandSpec::interactive("Switch Login Shell", "bash", vec![s("-c"), script])
+            Some(ActionOutcome::confirm(
+                format!("Switch Login Shell -> {}", selected_id),
+                vec![format!("Runs chsh -s {} (installing package first if missing).", selected_id)],
+                CommandSpec::interactive("Switch Login Shell", "bash", vec![s("-c"), script])
                     .with_mutating(),
-            })
+            ))
         }
 
         PickerKind::TuiTheme => {
             let theme = ThemeId::from_slug(selected_id)?;
-            let _ = save_theme(theme);
             Some(ActionOutcome::SetTheme(theme))
         }
 
@@ -2602,16 +2678,16 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
                 title: "Run Encrypted Restic Backup".into(),
                 help: "Runs `restic backup` interactively (prompts for repo password if needed).".into(),
                 fields: vec![
-                    FormField {
-                        label: "Repository".into(),
-                        value: std::env::var("RESTIC_REPOSITORY").unwrap_or_default(),
-                        placeholder: "sftp:backup@nas:/srv/restic-nomarchy".into(),
-                    },
-                    FormField {
-                        label: "Path to Back Up".into(),
-                        value: s("/data/workspaces"),
-                        placeholder: "/data/workspaces".into(),
-                    },
+                    FormField::new(
+                        "Repository",
+                        std::env::var("RESTIC_REPOSITORY").unwrap_or_default(),
+                        "sftp:backup@nas:/srv/restic-nomarchy",
+                    ),
+                    FormField::new(
+                        "Path to Back Up",
+                        "/data/workspaces",
+                        "/data/workspaces",
+                    ),
                 ],
             }),
             _ => None,

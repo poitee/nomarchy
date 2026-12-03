@@ -56,7 +56,7 @@ fn render_busy(frame: &mut Frame, app: &App, pal: Palette, label: &str, area: Re
         )),
         Line::raw(""),
         Line::from(Span::styled(
-            "  Please wait (60s timeout)...",
+            "  Press Esc to cancel · 60s timeout",
             Style::default().fg(pal.subtext),
         )),
     ];
@@ -226,7 +226,7 @@ fn render_header(frame: &mut Frame, app: &App, pal: Palette, area: Rect) {
         })
         .collect();
 
-    let line2 = vec![
+    let mut line2 = vec![
         Span::raw(" "),
         lockdown_pill,
         Span::raw(" "),
@@ -235,24 +235,60 @@ fn render_header(frame: &mut Frame, app: &App, pal: Palette, area: Rect) {
         failed_pill,
         Span::raw(" "),
         maint_pill,
-        Span::styled(sep, Style::default().fg(pal.muted)),
-        Span::styled(
-            format!(
-                "RAM {:.1}/{:.1}G ({}%)",
-                h.mem_used_mib as f64 / 1024.0,
-                h.mem_total_mib as f64 / 1024.0,
-                h.mem_pct()
-            ),
-            Style::default().fg(pal.text),
-        ),
-        Span::styled(sep, Style::default().fg(pal.muted)),
-        Span::styled(format!("load {}", h.load_1), Style::default().fg(pal.accent_alt)),
-        Span::styled(sep, Style::default().fg(pal.muted)),
-        Span::styled(
-            format!("roles: {}", roles_short.join(",")),
-            Style::default().fg(pal.subtext),
-        ),
     ];
+    let used_pills: usize = line2.iter().map(|s| s.content.chars().count()).sum();
+    let sep_w = sep.chars().count();
+    let max_w = area.width as usize;
+
+    let ram_text = if area.width < 92 {
+        format!(
+            "RAM {:.0}/{:.0}G {}%",
+            h.mem_used_mib as f64 / 1024.0,
+            h.mem_total_mib as f64 / 1024.0,
+            h.mem_pct()
+        )
+    } else {
+        format!(
+            "RAM {:.1}/{:.1}G ({}%)",
+            h.mem_used_mib as f64 / 1024.0,
+            h.mem_total_mib as f64 / 1024.0,
+            h.mem_pct()
+        )
+    };
+    let mut used = used_pills;
+    if used + sep_w + ram_text.chars().count() <= max_w {
+        used += sep_w + ram_text.chars().count();
+        line2.push(Span::styled(sep, Style::default().fg(pal.muted)));
+        line2.push(Span::styled(ram_text, Style::default().fg(pal.text)));
+    }
+
+    let load_text = if area.width < 92 {
+        format!("ld {}", h.load_1)
+    } else {
+        format!("load {}", h.load_1)
+    };
+    if used + sep_w + load_text.chars().count() <= max_w {
+        used += sep_w + load_text.chars().count();
+        line2.push(Span::styled(sep, Style::default().fg(pal.muted)));
+        line2.push(Span::styled(load_text, Style::default().fg(pal.accent_alt)));
+    }
+
+    let roles_csv = roles_short.join(",");
+    let roles_prefix = "roles: ";
+    if area.width >= 96
+        && used + sep_w + roles_prefix.len() + 4 <= max_w
+        && !roles_csv.is_empty()
+    {
+        let avail = max_w.saturating_sub(used + sep_w + roles_prefix.len());
+        let roles_fit = truncate_str(&roles_csv, avail, app.ascii);
+        if !roles_fit.is_empty() {
+            line2.push(Span::styled(sep, Style::default().fg(pal.muted)));
+            line2.push(Span::styled(
+                format!("{}{}", roles_prefix, roles_fit),
+                Style::default().fg(pal.subtext),
+            ));
+        }
+    }
 
     let header = Paragraph::new(vec![Line::from(line1), Line::from(line2)])
         .style(Style::default().bg(pal.header_bg))
@@ -296,24 +332,13 @@ fn render_menu_list(frame: &mut Frame, app: &App, pal: Palette, area: Rect) {
             } else {
                 "  ".to_string()
             };
-            let badge_color = match item.badge {
-                ItemBadge::Submenu => pal.accent,
-                ItemBadge::Live => pal.ok,
-                ItemBadge::Tty => pal.accent_alt,
-                ItemBadge::Sudo => pal.warn,
-                ItemBadge::SudoTty => pal.gpu,
-                ItemBadge::ReadOnly => pal.subtext,
-            };
+            let b_color = badge_color(pal, item.badge);
             let title_style = if selected {
                 Style::default().fg(pal.text).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(pal.text)
             };
-            let sub_style = if selected {
-                Style::default().fg(pal.subtext)
-            } else {
-                Style::default().fg(pal.muted)
-            };
+            let sub_style = Style::default().fg(pal.subtext);
 
             let line1 = Line::from(vec![
                 Span::styled(
@@ -329,7 +354,7 @@ fn render_menu_list(frame: &mut Frame, app: &App, pal: Palette, area: Rect) {
                 Span::raw("  "),
                 Span::styled(
                     format!("[{}]", item.badge.label()),
-                    Style::default().fg(badge_color),
+                    Style::default().fg(b_color),
                 ),
             ]);
             let sub_text = truncate_str(item.subtitle, sub_max, app.ascii);
@@ -679,13 +704,13 @@ fn render_preview_pane(frame: &mut Frame, app: &App, pal: Palette, area: Rect) {
             lines.push(Line::raw(""));
             lines.push(section_hdr(pal, "Core Nomarchy Units"));
             for svc in &h.services {
-                let col = match svc.active.as_str() {
-                    "active" => pal.ok,
-                    "failed" => pal.err,
-                    _ => pal.muted,
+                let (glyph, col) = match svc.active.as_str() {
+                    "active" => (if app.ascii { "  + " } else { "  ✓ " }, pal.ok),
+                    "failed" => (if app.ascii { "  ! " } else { "  ✗ " }, pal.err),
+                    _ => (if app.ascii { "  - " } else { "  · " }, pal.muted),
                 };
                 lines.push(Line::from(vec![
-                    Span::styled("  ● ", Style::default().fg(col)),
+                    Span::styled(glyph, Style::default().fg(col)),
                     Span::styled(format!("{:<20} ", svc.label), Style::default().fg(pal.text)),
                     Span::styled(format!("{} ({})", svc.active, svc.sub), Style::default().fg(col)),
                 ]));
@@ -995,10 +1020,18 @@ fn render_perf_graphs(frame: &mut Frame, app: &App, pal: Palette, area: Rect) {
 fn render_footer(frame: &mut Frame, app: &App, pal: Palette, area: Rect) {
     let left = match app.mode {
         ViewMode::Menu => {
-            " ↑↓/jk Nav  Enter Run  1-9 Jump  Esc Back  / Search  g Graphs  t Theme  r Refresh  q Quit"
+            if area.width >= 96 {
+                " ↑↓/jk Nav  Enter Run  1-9 Jump  Esc Back  / Search  g Graphs  t Theme  ? Help  q Quit"
+            } else {
+                " ↑↓ Nav  Enter Run  1-9  Esc  / Find  g Perf  t Theme  ? Help  q Quit"
+            }
         }
         ViewMode::PerfGraphs => {
-            " [b] btop  [n] nvtop  [a] amdgpu_top  [s] net  [/] Search  [r] Reset  [Esc/q] Back to Menu"
+            if area.width >= 96 {
+                " [b] btop  [n] nvtop  [a] amdgpu_top  [s] net  [/] Search  [r] Reset  [?] Help  [Esc/q] Back"
+            } else {
+                " [b]btop [n]nvtop [a]amdgpu [s]net [/]Find [r]Reset [?]Help [q]Back"
+            }
         }
     };
 
@@ -1007,7 +1040,7 @@ fn render_footer(frame: &mut Frame, app: &App, pal: Palette, area: Rect) {
             .direction(Direction::Horizontal)
             .constraints([
                 Constraint::Min(30),
-                Constraint::Length((msg.len() as u16 + 4).min(area.width / 2)),
+                Constraint::Length((msg.chars().count() as u16 + 4).min(area.width / 2)),
             ])
             .split(area);
         frame.render_widget(
@@ -1070,7 +1103,7 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
                     };
                     ListItem::new(Line::from(vec![
                         Span::styled(ptr, Style::default().fg(pal.accent)),
-                        Span::styled(format!("{:<28} ", act.section), Style::default().fg(pal.muted)),
+                        Span::styled(format!("{:<28} ", act.section), Style::default().fg(pal.subtext)),
                         Span::styled(
                             act.title,
                             Style::default().fg(pal.text).add_modifier(if is_sel {
@@ -1082,7 +1115,7 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
                         Span::raw("  "),
                         Span::styled(
                             format!("[{}]", act.badge.label()),
-                            Style::default().fg(pal.accent_alt),
+                            Style::default().fg(badge_color(pal, act.badge)),
                         ),
                     ]))
                 })
@@ -1108,21 +1141,66 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
             title,
             body,
             spec,
+            confirm_label,
+            destructive,
             focus_confirm,
         } => {
-            let popup = centered_rect(68, 45, area);
+            let popup_w = ((area.width as usize * 72 / 100) as u16)
+                .max(58)
+                .min(area.width.saturating_sub(2));
+            let inner_w = popup_w.saturating_sub(4).max(20) as usize;
+            let exec_str = format!("Exec: {}", spec.display_cmdline());
+            let mut wrapped_rows = 1usize; // blank spacer before Exec
+            for l in body {
+                wrapped_rows += l.chars().count().max(1).div_ceil(inner_w);
+            }
+            wrapped_rows += exec_str.chars().count().max(1).div_ceil(inner_w);
+            let popup_h = (wrapped_rows as u16 + 6).clamp(9, area.height.saturating_sub(2));
+            let popup = centered_fixed_rect(popup_w, popup_h, area);
             frame.render_widget(Clear, popup);
+
+            let modal_title = if *destructive {
+                format!("[!] {}", title)
+            } else {
+                title.clone()
+            };
+            let mut blk = block_style(app, pal, modal_title, true);
+            if *destructive {
+                blk = blk.border_style(Style::default().fg(pal.err));
+            }
+            frame.render_widget(blk, popup);
+
+            let inner = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(3), Constraint::Length(1)])
+                .margin(1)
+                .split(popup);
+
             let mut lines: Vec<Line> = body
                 .iter()
                 .map(|l| Line::from(Span::styled(l.clone(), Style::default().fg(pal.text))))
                 .collect();
             lines.push(Line::raw(""));
             lines.push(Line::from(vec![
-                Span::styled("Exec: ", Style::default().fg(pal.muted)),
+                Span::styled("Exec: ", Style::default().fg(pal.subtext)),
                 Span::styled(spec.display_cmdline(), Style::default().fg(pal.accent)),
             ]));
-            lines.push(Line::raw(""));
-            let yes_style = if *focus_confirm {
+
+            frame.render_widget(
+                Paragraph::new(lines).wrap(Wrap { trim: false }),
+                inner[0],
+            );
+
+            let yes_style = if *destructive {
+                if *focus_confirm {
+                    Style::default()
+                        .fg(pal.badge_fg)
+                        .bg(pal.err)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.err).add_modifier(Modifier::BOLD)
+                }
+            } else if *focus_confirm {
                 Style::default()
                     .fg(pal.badge_fg)
                     .bg(pal.ok)
@@ -1133,22 +1211,18 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
             let no_style = if !*focus_confirm {
                 Style::default()
                     .fg(pal.badge_fg)
-                    .bg(pal.err)
+                    .bg(pal.accent)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(pal.subtext)
             };
-            lines.push(Line::from(vec![
+            let buttons = Line::from(vec![
+                Span::raw("  "),
+                Span::styled(format!(" [ {} ] ", confirm_label), yes_style),
                 Span::raw("   "),
-                Span::styled(" [ Confirm & Run (y) ] ", yes_style),
-                Span::raw("    "),
                 Span::styled(" [ Cancel (n/Esc) ] ", no_style),
-            ]));
-
-            let para = Paragraph::new(lines)
-                .block(block_style(app, pal, title.clone(), true))
-                .wrap(Wrap { trim: false });
-            frame.render_widget(para, popup);
+            ]);
+            frame.render_widget(Paragraph::new(buttons), inner[1]);
         }
 
         Modal::Form {
@@ -1159,8 +1233,28 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
             error,
             ..
         } => {
-            let popup = centered_rect(70, 58, area);
+            let popup_w = ((area.width as usize * 76 / 100) as u16)
+                .max(62)
+                .min(area.width.saturating_sub(2));
+            let inner_w = popup_w.saturating_sub(4).max(20) as usize;
+            let help_rows = help.chars().count().max(1).div_ceil(inner_w) as u16;
+            let err_rows = if let Some(err) = error {
+                (err.chars().count() + 8).div_ceil(inner_w) as u16 + 1
+            } else {
+                0
+            };
+            let popup_h = ((fields.len() as u16 * 3) + help_rows + 6 + err_rows)
+                .clamp(12, area.height.saturating_sub(2));
+            let popup = centered_fixed_rect(popup_w, popup_h, area);
             frame.render_widget(Clear, popup);
+            frame.render_widget(block_style(app, pal, title.clone(), true), popup);
+
+            let inner = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(4), Constraint::Length(1)])
+                .margin(1)
+                .split(popup);
+
             let mut lines: Vec<Line> = vec![
                 Line::from(Span::styled(help.clone(), Style::default().fg(pal.subtext))),
                 Line::raw(""),
@@ -1173,20 +1267,53 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
                     Style::default().fg(pal.subtext)
                 };
                 lines.push(Line::from(Span::styled(format!(" {}", f.label), lbl_style)));
-                let val_display = if f.value.is_empty() && !active {
-                    Span::styled(format!("  {}", f.placeholder), Style::default().fg(pal.muted))
+                if f.value.is_empty() && !active {
+                    lines.push(Line::from(Span::styled(
+                        format!("  {}", f.placeholder),
+                        Style::default().fg(pal.muted),
+                    )));
                 } else if active {
-                    Span::styled(
-                        format!("  {}_", f.value),
+                    let chars: Vec<char> = f.value.chars().collect();
+                    let cur = f.cursor.min(chars.len());
+                    let before: String = chars[..cur].iter().collect();
+                    let (cur_ch, after): (String, String) = if cur < chars.len() {
+                        (chars[cur].to_string(), chars[cur + 1..].iter().collect())
+                    } else {
+                        (" ".to_string(), String::new())
+                    };
+                    let mut spans = vec![Span::styled("  ", Style::default().bg(pal.sel_bg))];
+                    if !before.is_empty() {
+                        spans.push(Span::styled(
+                            before,
+                            Style::default().fg(pal.text).bg(pal.sel_bg),
+                        ));
+                    }
+                    spans.push(Span::styled(
+                        cur_ch,
                         Style::default()
-                            .fg(pal.text)
-                            .bg(pal.sel_bg)
+                            .fg(pal.badge_fg)
+                            .bg(pal.accent)
                             .add_modifier(Modifier::BOLD),
-                    )
+                    ));
+                    if !after.is_empty() {
+                        spans.push(Span::styled(
+                            after,
+                            Style::default().fg(pal.text).bg(pal.sel_bg),
+                        ));
+                    }
+                    if f.value.is_empty() && !f.placeholder.is_empty() {
+                        spans.push(Span::styled(
+                            format!("  ({})", f.placeholder),
+                            Style::default().fg(pal.muted),
+                        ));
+                    }
+                    lines.push(Line::from(spans));
                 } else {
-                    Span::styled(format!("  {}", f.value), Style::default().fg(pal.text))
-                };
-                lines.push(Line::from(val_display));
+                    lines.push(Line::from(Span::styled(
+                        format!("  {}", f.value),
+                        Style::default().fg(pal.text),
+                    )));
+                }
                 lines.push(Line::raw(""));
             }
             if let Some(err) = error {
@@ -1194,17 +1321,21 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
                     format!(" Error: {}", err),
                     Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
                 )));
-                lines.push(Line::raw(""));
             }
-            lines.push(Line::from(Span::styled(
-                " Tab/↑↓ Switch   Enter Next/Submit   Ctrl+U Clear   Esc Cancel",
-                Style::default().fg(pal.muted),
-            )));
 
-            let para = Paragraph::new(lines)
-                .block(block_style(app, pal, title.clone(), true))
-                .wrap(Wrap { trim: false });
-            frame.render_widget(para, popup);
+            frame.render_widget(
+                Paragraph::new(lines).wrap(Wrap { trim: false }),
+                inner[0],
+            );
+            let hint = if inner[1].width >= 76 {
+                " Tab/↑↓ Field  ←→/Home/End Cursor  Enter Next/Run  Ctrl+U Clear  Esc Cancel"
+            } else {
+                " Tab/↑↓ Field  ←→ Cursor  Enter Next/Run  Ctrl+U Clear  Esc Cancel"
+            };
+            frame.render_widget(
+                Paragraph::new(hint).style(Style::default().fg(pal.subtext)),
+                inner[1],
+            );
         }
 
         Modal::Checklist {
@@ -1281,7 +1412,7 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
                     ]);
                     let line2 = Line::from(Span::styled(
                         format!("       {}", opt.detail),
-                        Style::default().fg(pal.muted),
+                        Style::default().fg(pal.subtext),
                     ));
                     ListItem::new(vec![line1, line2])
                 })
@@ -1305,13 +1436,13 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
                 );
                 frame.render_widget(
                     Paragraph::new(" ↑↓/jk Move   Space Toggle   Enter Continue   Esc Cancel")
-                        .style(Style::default().fg(pal.muted)),
+                        .style(Style::default().fg(pal.subtext)),
                     inner[3],
                 );
             } else {
                 frame.render_widget(
                     Paragraph::new(" ↑↓/jk Move   Space Toggle   Enter Continue   Esc Cancel")
-                        .style(Style::default().fg(pal.muted)),
+                        .style(Style::default().fg(pal.subtext)),
                     inner[2],
                 );
             }
@@ -1324,25 +1455,45 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
             selected,
             ..
         } => {
-            let popup = centered_rect(74, 62, area);
+            let popup_w = ((area.width as usize * 84 / 100) as u16)
+                .max(68)
+                .min(area.width.saturating_sub(2));
+            let inner_w = popup_w.saturating_sub(4).max(20) as usize;
+            let help_h = (help.chars().count().max(1).div_ceil(inner_w) as u16).clamp(1, 3);
+            let popup_h = (options.len() as u16 + help_h + 6).clamp(12, area.height.saturating_sub(2));
+            let popup = centered_fixed_rect(popup_w, popup_h, area);
             frame.render_widget(Clear, popup);
             let inner = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(2), Constraint::Min(4), Constraint::Length(1)])
+                .constraints([
+                    Constraint::Length(help_h),
+                    Constraint::Min(4),
+                    Constraint::Length(1),
+                ])
                 .margin(1)
                 .split(popup);
 
             frame.render_widget(block_style(app, pal, title.clone(), true), popup);
             frame.render_widget(
-                Paragraph::new(help.clone()).style(Style::default().fg(pal.subtext)),
+                Paragraph::new(help.clone())
+                    .style(Style::default().fg(pal.subtext))
+                    .wrap(Wrap { trim: false }),
                 inner[0],
             );
 
+            let id_w = options
+                .iter()
+                .map(|(id, _)| id.chars().count())
+                .max()
+                .unwrap_or(10)
+                .clamp(8, 18);
+            let label_max = inner_w.saturating_sub(id_w + 5);
             let items: Vec<ListItem> = options
                 .iter()
                 .enumerate()
                 .map(|(i, (id, label))| {
                     let is_sel = i == *selected;
+                    let fit_label = truncate_str(label, label_max, app.ascii);
                     ListItem::new(Line::from(vec![
                         Span::styled(
                             if is_sel {
@@ -1353,14 +1504,14 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
                             Style::default().fg(pal.accent),
                         ),
                         Span::styled(
-                            format!("{:<20} ", id),
+                            format!("{:<width$} ", id, width = id_w),
                             Style::default().fg(pal.accent_alt).add_modifier(if is_sel {
                                 Modifier::BOLD
                             } else {
                                 Modifier::empty()
                             }),
                         ),
-                        Span::styled(label.clone(), Style::default().fg(pal.text)),
+                        Span::styled(fit_label, Style::default().fg(pal.text)),
                     ]))
                 })
                 .collect();
@@ -1373,12 +1524,17 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
             );
             frame.render_widget(
                 Paragraph::new(" ↑↓/jk Select   Enter Run   Esc Cancel")
-                    .style(Style::default().fg(pal.muted)),
+                    .style(Style::default().fg(pal.subtext)),
                 inner[2],
             );
         }
 
-        Modal::Pager { output, scroll } => {
+        Modal::Pager {
+            output,
+            scroll,
+            filter,
+            filtering,
+        } => {
             let popup = centered_rect(88, 84, area);
             frame.render_widget(Clear, popup);
             let inner = Layout::default()
@@ -1396,26 +1552,55 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
             );
             frame.render_widget(block_style(app, pal, title, true), popup);
 
-            let meta = Paragraph::new(Line::from(vec![
-                Span::styled("cmd: ", Style::default().fg(pal.muted)),
-                Span::styled(&output.cmdline, Style::default().fg(status_color)),
-            ]));
-            frame.render_widget(meta, inner[0]);
+            let needle = filter.trim().to_lowercase();
+            let filtered: Vec<&String> = if needle.is_empty() {
+                output.lines.iter().collect()
+            } else {
+                output
+                    .lines
+                    .iter()
+                    .filter(|l| l.to_lowercase().contains(&needle))
+                    .collect()
+            };
 
-            let content_lines: Vec<Line> = output
-                .lines
+            let mut meta_lines = vec![Line::from(vec![
+                Span::styled("cmd: ", Style::default().fg(pal.subtext)),
+                Span::styled(&output.cmdline, Style::default().fg(status_color)),
+            ])];
+            if *filtering || !filter.is_empty() {
+                meta_lines.push(Line::from(vec![
+                    Span::styled("filter: /", Style::default().fg(pal.accent)),
+                    Span::styled(
+                        format!("{}{}", filter, if *filtering { "_" } else { "" }),
+                        Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("  ({} / {} lines)", filtered.len(), output.lines.len()),
+                        Style::default().fg(pal.subtext),
+                    ),
+                ]));
+            }
+            frame.render_widget(Paragraph::new(meta_lines), inner[0]);
+
+            let view_h = (inner[1].height as usize).max(1);
+            let clamped_scroll = (*scroll).min(filtered.len().saturating_sub(view_h));
+            let content_lines: Vec<Line> = filtered
                 .iter()
-                .skip(*scroll)
-                .map(|l| Line::from(Span::styled(l.clone(), Style::default().fg(pal.text))))
+                .skip(clamped_scroll)
+                .map(|l| Line::from(Span::styled((*l).clone(), Style::default().fg(pal.text))))
                 .collect();
             let body = Paragraph::new(content_lines).wrap(Wrap { trim: false });
             frame.render_widget(body, inner[1]);
 
-            let footer = format!(
-                " Line {}/{}   ↑↓/jk Scroll   PgUp/PgDn Page   g/G Top/Bottom   Esc/Enter/q Close",
-                (*scroll + 1).min(output.lines.len().max(1)),
-                output.lines.len()
-            );
+            let footer = if *filtering {
+                " Type filter text  Backspace Del  Enter Keep Filter  Esc Clear & Exit Filter".to_string()
+            } else {
+                format!(
+                    " Line {}/{}  ↑↓/jk Scroll  PgUp/PgDn  / Filter  g/G Top/End  Esc/Enter/q Close",
+                    (clamped_scroll + 1).min(filtered.len().max(1)),
+                    filtered.len()
+                )
+            };
             frame.render_widget(
                 Paragraph::new(footer).style(Style::default().fg(pal.subtext).bg(pal.header_bg)),
                 inner[2],
@@ -1439,11 +1624,31 @@ fn truncate_str(s: &str, max_chars: usize, ascii: bool) -> String {
     out
 }
 
+fn badge_color(pal: Palette, badge: ItemBadge) -> Color {
+    match badge {
+        ItemBadge::Submenu => pal.accent,
+        ItemBadge::Live => pal.ok,
+        ItemBadge::Tty => pal.accent_alt,
+        ItemBadge::Sudo => pal.warn,
+        ItemBadge::SudoTty => pal.gpu,
+        ItemBadge::Write => pal.warn,
+        ItemBadge::ReadOnly => pal.subtext,
+    }
+}
+
 fn kv(pal: Palette, label: &str, value: &str, val_color: Color) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("  {:<15} ", label), Style::default().fg(pal.muted)),
+        Span::styled(format!("  {:<15} ", label), Style::default().fg(pal.subtext)),
         Span::styled(value.to_string(), Style::default().fg(val_color)),
     ])
+}
+
+fn centered_fixed_rect(w: u16, h: u16, r: Rect) -> Rect {
+    let cw = w.min(r.width.max(1));
+    let ch = h.min(r.height.max(1));
+    let x = r.x + r.width.saturating_sub(cw) / 2;
+    let y = r.y + r.height.saturating_sub(ch) / 2;
+    Rect::new(x, y, cw, ch)
 }
 
 fn section_hdr(pal: Palette, title: &str) -> Line<'static> {

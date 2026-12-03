@@ -134,6 +134,7 @@ pub enum ItemBadge {
     Tty,
     Sudo,
     SudoTty,
+    Write,
     ReadOnly,
 }
 
@@ -145,6 +146,7 @@ impl ItemBadge {
             Self::Tty => "TTY",
             Self::Sudo => "sudo",
             Self::SudoTty => "sudo·TTY",
+            Self::Write => "write",
             Self::ReadOnly => "view",
         }
     }
@@ -540,7 +542,7 @@ const AGENTS_WORKSPACES_ITEMS: &[MenuItem] = &[
     MenuItem {
         title: "Set Default AI Agent",
         subtitle: "Pick default coding harness saved to ~/.config/omarchy/default-agent",
-        badge: ItemBadge::ReadOnly,
+        badge: ItemBadge::Write,
         target: MenuTarget::Action(ActionId::SetDefaultAgent),
     },
     MenuItem {
@@ -570,13 +572,13 @@ const AGENTS_WORKSPACES_ITEMS: &[MenuItem] = &[
     MenuItem {
         title: "Create Git Worktree",
         subtitle: "Run omarchy-worktree create <repo> <name> [ref] with fsmonitor primed",
-        badge: ItemBadge::ReadOnly,
+        badge: ItemBadge::Write,
         target: MenuTarget::Action(ActionId::CreateWorktree),
     },
     MenuItem {
         title: "Remove Git Worktree",
         subtitle: "Cleanly stop fsmonitor--daemon and remove worktree via omarchy-worktree",
-        badge: ItemBadge::ReadOnly,
+        badge: ItemBadge::Write,
         target: MenuTarget::Action(ActionId::RemoveWorktree),
     },
     MenuItem {
@@ -666,7 +668,7 @@ const SECURITY_NBDE_ITEMS: &[MenuItem] = &[
     MenuItem {
         title: "Import SSH Keys from GitHub",
         subtitle: "Fetch https://github.com/<user>.keys and append to authorized_keys",
-        badge: ItemBadge::ReadOnly,
+        badge: ItemBadge::Write,
         target: MenuTarget::Action(ActionId::ImportGithubSshKeys),
     },
     MenuItem {
