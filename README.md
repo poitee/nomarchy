@@ -2,6 +2,8 @@
 
 # Nomarchy
 
+[![CI](https://github.com/poitee/nomarchy/actions/workflows/ci.yml/badge.svg)](https://github.com/poitee/nomarchy/actions/workflows/ci.yml)
+
 Headless Arch/Omarchy Linux server profile (`edition: server`) tuned for private local inference and isolated multi-agent development workspaces.
 
 [Features](docs/FEATURES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Attributions](docs/ATTRIBUTIONS.md) · [RFC Specification](docs/RFC-omarchy-server-ai.md)
@@ -93,6 +95,7 @@ sudo \
 | `OMARCHY_SSH_PUBKEY_FILE` | *(unset)* | Optional extra SSH public key file appended to `authorized_keys` |
 | `OMARCHY_OWNER_PW_FILE` | *(unset)* | Optional password file hashed for `owner` `sudo` (locks password if omitted — SSH-key only) |
 | `OMARCHY_EGRESS_REMOTE_AI_URL` | `http://127.0.0.1:18400` | Remote inference endpoint written to `/etc/omarchy-egress/worker.env` |
+| `OMARCHY_GENERIC_IMAGE` | `0` | Set `1` to build a key-free `cloud-init` image (uninitialized `machine-id`, empty `authorized_keys`) |
 
 ### 4. Boot in QEMU/KVM or Proxmox VE
 
@@ -151,6 +154,23 @@ omarchy-worktree remove /data/workspaces/myrepo agent-task-1
 
 ---
 
+## Releases & CI Pipeline
+
+- **Continuous Integration ([ci.yml](.github/workflows/ci.yml)):** Every push/PR checks shell syntax + `shellcheck`, Python bytecode compilation, `-Werror` compilation of `omarchy-sandbox-run.c`, JSON schemas, live Arch package resolution (`pacman -Sp`), and `caddy adapt` validation across all Caddy configs inside `archlinux:latest`.
+- **Automated Releases ([release-images.yml](.github/workflows/release-images.yml)):** Pushing a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or triggering `workflow_dispatch` builds and attests both release assets:
+  - `nomarchy-server-<version>-x86_64.iso` — UEFI/BIOS headless live installer built via [build-server-iso.sh](scripts/build-server-iso.sh) (`archiso`), bundling [nomarchy-install](iso/nomarchy-install) (`nomarchy-install --disk /dev/sdX --github-user <user>` or `--generic`).
+  - `nomarchy-server-<version>-x86_64.qcow2` — generic `cloud-init` VM image (`OMARCHY_GENERIC_IMAGE=1`) ready for Proxmox Cloud-Init or QEMU without baked SSH keys or passwords.
+  - `SHA256SUMS` — checksum manifest + SLSA build provenance attestations.
+
+**Local ISO build on Arch Linux:**
+
+```bash
+sudo pacman -S --needed archiso libisoburn python
+sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-out
+```
+
+---
+
 ## Repository Layout
 
 | Path | Contents |
@@ -162,7 +182,9 @@ omarchy-worktree remove /data/workspaces/myrepo agent-task-1
 | [lib/](lib/) | Sandbox C/bash launchers, cgroup calculator, ALPM planner, Caddy egress runner, GPG verifier, stale-lock reaper |
 | [default/](default/) | Systemd units/slices, `zram-generator.conf`, headless kernel/udev/SSH/PAM/Git configs, Caddyfiles |
 | [etc/profile.d/](etc/profile.d/) | Interactive SSH/serial TTY greeting hook |
-| [scripts/build-server-image.sh](scripts/build-server-image.sh) | Reproducible UEFI/Btrfs/`ext4` direct-UKI `qcow2` builder |
+| [iso/nomarchy-install](iso/nomarchy-install) | Live-ISO automated disk partitioner & headless Nomarchy installer |
+| [scripts/](scripts/) | Image builder ([build-server-image.sh](scripts/build-server-image.sh)), ISO builder ([build-server-iso.sh](scripts/build-server-iso.sh)), and Arch repo CI bootstrap ([ci-bootstrap-omarchy-repo.sh](scripts/ci-bootstrap-omarchy-repo.sh)) |
+| [.github/workflows/](.github/workflows/) | [ci.yml](.github/workflows/ci.yml) verification & [release-images.yml](.github/workflows/release-images.yml) ISO/`qcow2` release pipeline |
 | [docs/](docs/) | [FEATURES.md](docs/FEATURES.md), [BENCHMARKS.md](docs/BENCHMARKS.md), [ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md), [RFC-omarchy-server-ai.md](docs/RFC-omarchy-server-ai.md) |
 
 ## Attributions Summary

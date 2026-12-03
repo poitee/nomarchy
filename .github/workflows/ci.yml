@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-and-unit:
+    name: Static lint, C sandbox compile & schema checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check bash syntax and shellcheck
+        run: |
+          sh_files=(
+            bin/omarchy-edition
+            bin/omarchy-edition-server
+            bin/omarchy-worktree
+            lib/split-lock-reap
+            lib/server/egress-caddy-run
+            lib/server/omarchy-sandbox-run.sh
+            lib/server/ssh-login-wrapper
+            lib/server/update-boot-check
+            lib/server/verify-pkg-sig
+            etc/profile.d/omarchy-server-greet.sh
+            scripts/build-server-image.sh
+            scripts/build-server-iso.sh
+            scripts/ci-bootstrap-omarchy-repo.sh
+            iso/nomarchy-install
+          )
+          bash -n "${sh_files[@]}"
+          shellcheck -s bash -S warning "${sh_files[@]}"
+
+      - name: Check Python syntax and compile sandbox C launcher
+        run: |
+          python3 -W error -m py_compile \
+            bin/omarchy-dev-check-server-packages \
+            bin/omarchy-server-status \
+            boot/sync-device-lockdown \
+            lib/server/alpm-plan \
+            lib/server/omarchy-server-calc-limits
+          mkdir -p /tmp/nomarchy-bin
+          gcc -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+            lib/server/omarchy-sandbox-run.c -o /tmp/nomarchy-bin/omarchy-sandbox-run
+          rm -rf /tmp/nomarchy-bin
+
+      - name: Validate package manifest invariants and JSON tool outputs
+        run: |
+          ./bin/omarchy-dev-check-server-packages --base install/omarchy-base.packages --skip-pacman
+          python3 - <<'PY'
+          import json, subprocess
+
+          limits = json.loads(subprocess.check_output(
+              ["./lib/server/omarchy-server-calc-limits", "--roles", "server-base,agent-worker", "--json"],
+              text=True,
+          ))
+          assert limits["mem_total_gib"] >= 1
+          assert limits["cpus"] >= 1
+          assert limits["inference_reserve_gib"] == 0
+          assert limits["agents_max_gib"] > 0
+
+          status = json.loads(subprocess.check_output(
+              ["./bin/omarchy-server-status", "--json"],
+              text=True,
+          ))
+          assert status["schema"] == "server-status/1"
+          assert "memory_mib" in status and "maintenance" in status
+          print("SCHEMA_OK", limits, status["schema"])
+          PY
+
+  arch-package-and-caddy:
+    name: Arch package resolution & Caddyfile adapt
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify live pacman resolution and Caddy v2.11 configs in Arch Linux
+        run: |
+          docker run --rm -v "${PWD}:/work:ro" archlinux:latest bash -euo pipefail -c '
+            /work/scripts/ci-bootstrap-omarchy-repo.sh
+            pacman -S --noconfirm --needed python caddy
+            /work/bin/omarchy-dev-check-server-packages --repo /work --base /work/install/omarchy-base.packages
+            export OMARCHY_EGRESS_REMOTE_AI_URL="http://127.0.0.1:18400"
+            export OMARCHY_EGRESS_REMOTE_WORKER_TOKEN="ci-validation-placeholder"
+            for cfg in Caddyfile.egress Caddyfile.serve Caddyfile.worker; do
+              caddy adapt --config "/work/default/server/${cfg}" --adapter caddyfile >/dev/null
+              echo "CADDY_OK ${cfg}"
+            done
+          '

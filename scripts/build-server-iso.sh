@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Build a bootable UEFI/BIOS headless Arch+Nomarchy Server installer ISO via archiso.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VERSION="dev"
+OUT_DIR="/var/tmp/nomarchy-iso-out"
+WORK_DIR="/var/tmp/nomarchy-iso-work"
+
+usage() {
+  cat <<'EOF'
+Usage: build-server-iso.sh [options]
+
+Options:
+  --version <ver>   Release version tag embedded in ISO filename (default: dev)
+  --out <dir>       Output directory for ISO and .sha256 (default: /var/tmp/nomarchy-iso-out)
+  --work <dir>      Scratch archiso work directory (default: /var/tmp/nomarchy-iso-work)
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --version) VERSION="${2:?missing --version value}"; shift 2 ;;
+    --out) OUT_DIR="${2:?missing --out value}"; shift 2 ;;
+    --work) WORK_DIR="${2:?missing --work value}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+(( EUID == 0 )) || { echo "Run as root" >&2; exit 1; }
+[[ -d /usr/share/archiso/configs/releng ]] || {
+  echo "Missing /usr/share/archiso/configs/releng (install archiso)" >&2
+  exit 1
+}
+command -v mkarchiso >/dev/null 2>&1 || { echo "Missing mkarchiso command" >&2; exit 1; }
+[[ $VERSION =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Invalid --version: $VERSION" >&2; exit 1; }
+
+RELENG_DIR="/usr/share/archiso/configs/releng"
+PROFILE_DIR="${WORK_DIR}/profile"
+MKWORK_DIR="${WORK_DIR}/mkarchiso"
+
+rm -rf "$PROFILE_DIR" "$MKWORK_DIR"
+mkdir -p "$PROFILE_DIR" "$OUT_DIR"
+cp -a "$RELENG_DIR/." "$PROFILE_DIR/"
+
+cat > "$PROFILE_DIR/profiledef.sh" <<EOF
+#!/usr/bin/env bash
+# shellcheck disable=SC2034
+
+iso_name="nomarchy-server"
+iso_label="NOMARCHYSRV"
+iso_publisher="Nomarchy <https://github.com/poitee/nomarchy>"
+iso_application="Nomarchy Headless Server Live Installer"
+iso_version="${VERSION}"
+install_dir="arch"
+bootmodes=('bios.syslinux' 'uefi.systemd-boot')
+pacman_conf="pacman.conf"
+airootfs_image_type="squashfs"
+airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '15')
+bootstrap_tarball_compression=('zstd' '-c' '-T0' '--auto-threads=logical' '--long' '-15')
+file_permissions=(
+  ["/etc/shadow"]="0:0:400"
+  ["/root"]="0:0:750"
+  ["/root/.automated_script.sh"]="0:0:755"
+  ["/root/.gnupg"]="0:0:700"
+  ["/usr/local/bin/choose-mirror"]="0:0:755"
+  ["/usr/local/bin/nomarchy-install"]="0:0:755"
+)
+EOF
+
+if ! grep -q '^\[omarchy\]' "$PROFILE_DIR/pacman.conf"; then
+  tmp_pac=$(mktemp)
+  awk '
+    /^\[core\]/ && !done {
+      print "[omarchy]"
+      print "SigLevel = Required DatabaseOptional"
+      print "Server = https://pkgs.omarchy.org/stable/$arch"
+      print ""
+      done = 1
+    }
+    { print }
+  ' "$PROFILE_DIR/pacman.conf" > "$tmp_pac"
+  mv "$tmp_pac" "$PROFILE_DIR/pacman.conf"
+fi
+
+python3 - "$PROFILE_DIR/packages.x86_64" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+drop = {"alsa-utils", "brltty", "espeakup", "foot-terminfo", "ghostty-terminfo", "irssi", "kitty-terminfo", "livecd-sounds", "lynx", "mc", "modemmanager", "rxvt-unicode-terminfo"}
+add = ["omarchy-keyring", "arch-install-scripts", "btrfs-progs", "e2fsprogs", "dosfstools", "gptfdisk", "parted", "openssh", "curl", "python", "jq", "git", "zstd", "openssl", "gcc"]
+pkgs = [ln.strip() for ln in p.read_text().splitlines() if ln.strip() and not ln.strip().startswith("#") and ln.strip() not in drop]
+for x in add:
+    if x not in pkgs:
+        pkgs.append(x)
+p.write_text("\n".join(sorted(set(pkgs))) + "\n")
+PY
+
+# Ensure VGA + headless serial console output on systemd-boot, syslinux, and grub configs
+sed -i 's/%KERNEL_PARAMS%/console=tty0 console=ttyS0,115200 %KERNEL_PARAMS%/' \
+  "$PROFILE_DIR/efiboot/loader/entries/01-archiso-linux.conf" \
+  "$PROFILE_DIR/syslinux/archiso_sys-linux.cfg"
+
+# Clean desktop/accessibility service links pulled from releng airootfs
+rm -f \
+  "$PROFILE_DIR/airootfs/etc/systemd/system/sound.target.wants/livecd-alsa-unmuter.service" \
+  "$PROFILE_DIR/airootfs/etc/systemd/system/multi-user.target.wants/livecd-talk.service" \
+  "$PROFILE_DIR/airootfs/etc/systemd/system/dbus-org.freedesktop.ModemManager1.service" \
+  "$PROFILE_DIR/airootfs/usr/local/bin/livecd-sound"
+
+# Bundle Nomarchy Server payload and installer CLI into live environment
+SHARE_DST="$PROFILE_DIR/airootfs/usr/share/nomarchy"
+mkdir -p "$SHARE_DST" "$PROFILE_DIR/airootfs/usr/local/bin"
+for dir in bin boot default etc initcpio install lib; do
+  cp -a "$REPO/$dir" "$SHARE_DST/$dir"
+done
+find "$SHARE_DST" -type d -name '__pycache__' -prune -exec rm -rf {} +
+install -m 0755 "$REPO/iso/nomarchy-install" "$PROFILE_DIR/airootfs/usr/local/bin/nomarchy-install"
+
+cat > "$PROFILE_DIR/airootfs/etc/motd" <<'EOF'
+=== Nomarchy (Omarchy Server Edition) Live Installer ===
+Run automated disk install:
+  nomarchy-install --disk /dev/sdX --hostname nomarchy-server --github-user <gh-user>
+Generic cloud-init install:
+  nomarchy-install --disk /dev/sdX --generic
+See `nomarchy-install --help` for all options.
+EOF
+
+echo "Building ISO via mkarchiso (version=$VERSION)..."
+mkarchiso -v -w "$MKWORK_DIR" -o "$OUT_DIR" "$PROFILE_DIR"
+
+built_iso=$(find "$OUT_DIR" -maxdepth 1 -type f -name "nomarchy-server-${VERSION}-*.iso" | head -n1)
+if [[ -z $built_iso ]]; then
+  built_iso=$(find "$OUT_DIR" -maxdepth 1 -type f -name '*.iso' | head -n1)
+fi
+[[ -f $built_iso ]] || { echo "mkarchiso did not produce an .iso in $OUT_DIR" >&2; exit 1; }
+
+final_iso="$OUT_DIR/nomarchy-server-${VERSION}-x86_64.iso"
+if [[ $built_iso != "$final_iso" ]]; then
+  mv "$built_iso" "$final_iso"
+fi
+
+if command -v xorriso >/dev/null 2>&1; then
+  xorriso -indev "$final_iso" -report_el_torito plain
+fi
+
+iso_bytes=$(stat -c '%s' "$final_iso")
+max_bytes=$(( 2 * 1024 * 1024 * 1024 ))
+(( iso_bytes < max_bytes )) || {
+  echo "ISO size $iso_bytes exceeds 2 GiB GitHub Release asset limit" >&2
+  exit 1
+}
+
+(cd "$OUT_DIR" && sha256sum "$(basename "$final_iso")" > "$(basename "$final_iso").sha256")
+ls -lh "$final_iso" "$final_iso.sha256"

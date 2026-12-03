@@ -17,6 +17,7 @@ AUTH_KEYS_SRC="${OMARCHY_AUTH_KEYS_SRC:-${CALLER_HOME}/.ssh/authorized_keys}"
 EXTRA_PUB_SRC="${OMARCHY_SSH_PUBKEY_FILE:-}"
 OWNER_PW_FILE="${OMARCHY_OWNER_PW_FILE:-}"
 REMOTE_AI_URL="${OMARCHY_EGRESS_REMOTE_AI_URL:-http://127.0.0.1:18400}"
+GENERIC_IMAGE="${OMARCHY_GENERIC_IMAGE:-0}"
 
 LOOP_DEV=""
 cleanup() {
@@ -31,8 +32,8 @@ cleanup() {
 trap cleanup EXIT
 
 (( EUID == 0 )) || { echo "Run with sudo" >&2; exit 1; }
-if [[ ! -r $AUTH_KEYS_SRC && ! ( -n $EXTRA_PUB_SRC && -r $EXTRA_PUB_SRC ) ]]; then
-  echo "No readable SSH public key found (set OMARCHY_AUTH_KEYS_SRC or OMARCHY_SSH_PUBKEY_FILE)" >&2
+if [[ $GENERIC_IMAGE != 1 && ! -r $AUTH_KEYS_SRC && ! ( -n $EXTRA_PUB_SRC && -r $EXTRA_PUB_SRC ) ]]; then
+  echo "No readable SSH public key found (set OMARCHY_AUTH_KEYS_SRC or OMARCHY_SSH_PUBKEY_FILE, or use OMARCHY_GENERIC_IMAGE=1)" >&2
   exit 1
 fi
 
@@ -78,7 +79,11 @@ PART2_UUID=$(blkid -s PARTUUID -o value "${LOOP_DEV}p2")
 echo "Root PARTUUID: $PART2_UUID"
 
 mkdir -p "$MNT/etc/default" "$MNT/boot/EFI/BOOT"
-printf '%s\n' "$(tr -d '-' < /proc/sys/kernel/random/uuid)" > "$MNT/etc/machine-id"
+if [[ $GENERIC_IMAGE == 1 ]]; then
+  printf 'uninitialized\n' > "$MNT/etc/machine-id"
+else
+  printf '%s\n' "$(tr -d '-' < /proc/sys/kernel/random/uuid)" > "$MNT/etc/machine-id"
+fi
 chmod 0444 "$MNT/etc/machine-id"
 printf 'server\n' > "$MNT/etc/omarchy-edition"
 chmod 0644 "$MNT/etc/omarchy-edition"
@@ -91,8 +96,8 @@ KERNEL_CMDLINE[default]+="root=PARTUUID=${PART2_UUID} zswap.enabled=0 rootflags=
 EOF
 
 echo "=== [2/7] Collecting Server package list ==="
-readarray -t PKGS < <(python3 - "$REPO" <<'PY'
-import pathlib, sys
+readarray -t PKGS < <(OMARCHY_GENERIC_IMAGE="$GENERIC_IMAGE" python3 - "$REPO" <<'PY'
+import os, pathlib, sys
 repo = pathlib.Path(sys.argv[1])
 def read_list(rel):
     return [ln.strip() for ln in (repo / rel).read_text().splitlines() if ln.strip() and not ln.strip().startswith("#")]
@@ -103,6 +108,8 @@ runtime = [
     "bubblewrap", "tinyproxy", "socat", "nftables", "iptables-nft",
     "qemu-guest-agent", "herdr-core", "polkit", "python",
 ]
+if os.environ.get("OMARCHY_GENERIC_IMAGE") == "1":
+    runtime.append("cloud-init")
 for p in sorted(set(kept + extra + runtime)):
     print(p)
 PY
@@ -297,17 +304,37 @@ chown -R owner:owner /home/owner/.local /home/owner/.ssh
 touch /var/lib/systemd/linger/owner
 CHROOT_USERS
 
-# Configure owner credentials (hashed password if provided, otherwise SSH-key-only) & authorized_keys
-if [[ -n $OWNER_PW_FILE && -r $OWNER_PW_FILE ]]; then
-  PW_HASH=$(openssl passwd -6 -stdin < "$OWNER_PW_FILE")
-  printf 'owner:%s\n' "$PW_HASH" | chpasswd --root "$MNT" -e
-else
+# Configure owner credentials & authorized_keys (generic cloud-init vs direct personal image)
+if [[ $GENERIC_IMAGE == 1 ]]; then
   arch-chroot "$MNT" passwd -l owner >/dev/null
+  : > "$MNT/home/owner/.ssh/authorized_keys"
+  rm -f "$MNT/etc/ssh/ssh_host_"*
+  mkdir -p "$MNT/etc/cloud/cloud.cfg.d"
+  cat > "$MNT/etc/cloud/cloud.cfg.d/90-nomarchy.cfg" <<'EOF'
+users:
+  - default
+ssh_pwauth: false
+system_info:
+  default_user:
+    name: owner
+    lock_passwd: true
+    gecos: Omarchy Server Owner
+    groups: [wheel, kvm, render, docker, omarchy-ai-ops, omarchy-agent-acct]
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    shell: /bin/bash
+EOF
+else
+  if [[ -n $OWNER_PW_FILE && -r $OWNER_PW_FILE ]]; then
+    PW_HASH=$(openssl passwd -6 -stdin < "$OWNER_PW_FILE")
+    printf 'owner:%s\n' "$PW_HASH" | chpasswd --root "$MNT" -e
+  else
+    arch-chroot "$MNT" passwd -l owner >/dev/null
+  fi
+  {
+    [[ -r $AUTH_KEYS_SRC ]] && cat "$AUTH_KEYS_SRC"
+    [[ -n $EXTRA_PUB_SRC && -r $EXTRA_PUB_SRC ]] && cat "$EXTRA_PUB_SRC"
+  } | awk '!seen[$0]++' > "$MNT/home/owner/.ssh/authorized_keys"
 fi
-{
-  [[ -r $AUTH_KEYS_SRC ]] && cat "$AUTH_KEYS_SRC"
-  [[ -n $EXTRA_PUB_SRC && -r $EXTRA_PUB_SRC ]] && cat "$EXTRA_PUB_SRC"
-} | awk '!seen[$0]++' > "$MNT/home/owner/.ssh/authorized_keys"
 arch-chroot "$MNT" chown 1000:1000 /home/owner/.ssh/authorized_keys
 chmod 0600 "$MNT/home/owner/.ssh/authorized_keys"
 
@@ -361,6 +388,14 @@ arch-chroot "$MNT" systemctl enable \
   omarchy-egress-caddy.service \
   omarchy-split-lock-reap.service \
   omarchy-update-boot-check.service
+if [[ $GENERIC_IMAGE == 1 ]]; then
+  arch-chroot "$MNT" systemctl enable \
+    cloud-init-local.service \
+    cloud-init-network.service \
+    cloud-init-main.service \
+    cloud-config.service \
+    cloud-final.service
+fi
 arch-chroot "$MNT" systemctl disable getty@tty1.service 2>/dev/null || true
 arch-chroot "$MNT" systemctl mask \
   systemd-boot-random-seed.service \
@@ -378,6 +413,7 @@ LOOP_DEV=""
 
 qemu-img convert -f raw -O qcow2 -c "$RAW_IMG" "$QCOW_IMG"
 rm -f "$RAW_IMG"
+qemu-img check "$QCOW_IMG"
 if [[ -n ${SUDO_USER:-} ]]; then
   chown "${SUDO_USER}:$(id -gn "$SUDO_USER")" "$QCOW_IMG"
 fi

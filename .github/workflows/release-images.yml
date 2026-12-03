@@ -1,0 +1,224 @@
+name: Release Images
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Artifact version label (e.g. v0.1.0 or test)
+        required: false
+        default: dev
+        type: string
+      publish_release:
+        description: Publish assets to GitHub Release (tags always publish)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify manifests, scripts & metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            ver="$REF_NAME"
+            tag="$REF_NAME"
+          else
+            ver="${INPUT_VERSION:-dev}"
+            [[ "$ver" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Invalid version: $ver" >&2; exit 2; }
+            tag="v${ver#v}"
+          fi
+          printf 'version=%s\nrelease_tag=%s\n' "$ver" "$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Lint scripts and check manifest
+        run: |
+          bash -n scripts/build-server-image.sh scripts/build-server-iso.sh scripts/ci-bootstrap-omarchy-repo.sh iso/nomarchy-install
+          shellcheck -s bash -S warning scripts/build-server-image.sh scripts/build-server-iso.sh scripts/ci-bootstrap-omarchy-repo.sh iso/nomarchy-install
+          gcc -O2 -Wall -Wextra -Werror lib/server/omarchy-sandbox-run.c -o /tmp/omarchy-sandbox-run
+          rm -f /tmp/omarchy-sandbox-run
+          ./bin/omarchy-dev-check-server-packages --base install/omarchy-base.packages --skip-pacman
+
+  build-iso:
+    name: Build Installer ISO (archiso)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup || true
+          df -h /
+
+      - name: Build UEFI/BIOS installer ISO in Arch Linux container
+        env:
+          BUILD_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/iso-out" "${RUNNER_TEMP}/iso-work"
+          docker run --rm --privileged \
+            -e BUILD_VERSION="$BUILD_VERSION" \
+            -v "${PWD}:/work:ro" \
+            -v "${RUNNER_TEMP}/iso-out:/out" \
+            -v "${RUNNER_TEMP}/iso-work:/iso-work" \
+            archlinux:latest bash -euo pipefail -c '
+              /work/scripts/ci-bootstrap-omarchy-repo.sh
+              pacman -S --noconfirm --needed archiso libisoburn python
+              /work/scripts/build-server-iso.sh --version "$BUILD_VERSION" --out /out --work /iso-work
+              chmod -R a+rX /out
+            '
+          ls -lh "${RUNNER_TEMP}/iso-out"
+
+      - name: Upload ISO artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nomarchy-iso
+          path: |
+            ${{ runner.temp }}/iso-out/*.iso
+            ${{ runner.temp }}/iso-out/*.iso.sha256
+          if-no-files-found: error
+
+  build-qcow2:
+    name: Build Generic Cloud-Init VM Image (qcow2)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space and load kernel modules
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup || true
+          sudo modprobe loop btrfs ext4
+          df -h /
+
+      - name: Build generic cloud-init qcow2 in Arch Linux container
+        env:
+          BUILD_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/qcow-out" "${RUNNER_TEMP}/qcow-work"
+          docker run --rm --privileged \
+            -e BUILD_VERSION="$BUILD_VERSION" \
+            -v /dev:/dev \
+            -v "${PWD}:/work:ro" \
+            -v "${RUNNER_TEMP}/qcow-out:/out" \
+            -v "${RUNNER_TEMP}/qcow-work:/build" \
+            archlinux:latest bash -euo pipefail -c '
+              /work/scripts/ci-bootstrap-omarchy-repo.sh
+              pacman -S --noconfirm --needed \
+                arch-install-scripts btrfs-progs e2fsprogs dosfstools qemu-img mkinitcpio openssl python gcc
+              OMARCHY_GENERIC_IMAGE=1 \
+                OMARCHY_BUILD_DIR=/build \
+                OMARCHY_VM_HOSTNAME=nomarchy-server \
+                /work/scripts/build-server-image.sh
+              out_img="/out/nomarchy-server-${BUILD_VERSION}-x86_64.qcow2"
+              mv /build/nomarchy-server.qcow2 "$out_img"
+              qemu-img check "$out_img"
+              bytes=$(stat -c "%s" "$out_img")
+              (( bytes < 2 * 1024 * 1024 * 1024 )) || { echo "qcow2 exceeds 2 GiB ($bytes)" >&2; exit 1; }
+              (cd /out && sha256sum "$(basename "$out_img")" > "$(basename "$out_img").sha256")
+              chmod -R a+rX /out
+            '
+          ls -lh "${RUNNER_TEMP}/qcow-out"
+
+      - name: Upload qcow2 artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nomarchy-qcow2
+          path: |
+            ${{ runner.temp }}/qcow-out/*.qcow2
+            ${{ runner.temp }}/qcow-out/*.qcow2.sha256
+          if-no-files-found: error
+
+  release:
+    name: Attest & Publish GitHub Release
+    needs:
+      - verify
+      - build-iso
+      - build-qcow2
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # Create/update GitHub Release and upload release assets
+      id-token: write # Mint OIDC token for SLSA build provenance attestation
+      attestations: write # Publish artifact provenance attestations
+    steps:
+      - name: Download ISO artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nomarchy-iso
+          path: dist
+
+      - name: Download qcow2 artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nomarchy-qcow2
+          path: dist
+
+      - name: Consolidate SHA256SUMS and prepare release notes
+        env:
+          RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
+          BUILD_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          (cd dist && rm -f SHA256SUMS && sha256sum nomarchy-server-*.iso nomarchy-server-*.qcow2 > SHA256SUMS && sha256sum -c SHA256SUMS)
+          ls -lh dist
+          cat > /tmp/release-notes.md <<EOF
+          ## Nomarchy ${RELEASE_TAG}
+
+          Headless Arch/Omarchy Server builds (\`edition: server\`, version \`${BUILD_VERSION}\`):
+          - **\`nomarchy-server-${BUILD_VERSION}-x86_64.iso\`**: Bootable UEFI/BIOS headless live installer with \`nomarchy-install\`.
+          - **\`nomarchy-server-${BUILD_VERSION}-x86_64.qcow2\`**: Generic \`cloud-init\` VM disk image (empty \`machine-id\`, password locked, SSH keys injected at first boot).
+          - **\`SHA256SUMS\`**: SHA-256 checksums for verification.
+          EOF
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/nomarchy-server-*.iso
+            dist/nomarchy-server-*.qcow2
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" --clobber dist/nomarchy-server-*.iso dist/nomarchy-server-*.qcow2 dist/SHA256SUMS
+            gh release edit "$RELEASE_TAG" --title "Nomarchy ${RELEASE_TAG}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$RELEASE_TAG" --title "Nomarchy ${RELEASE_TAG}" --notes-file /tmp/release-notes.md dist/nomarchy-server-*.iso dist/nomarchy-server-*.qcow2 dist/SHA256SUMS
+          fi
