@@ -1272,20 +1272,20 @@ def _build_tmpfiles_plan(root: pathlib.Path):
             if "\\" in raw_path or "\\" in unq:
                 fail(f"forbidden backslash escape in tmpfiles path in {p}: {s!r}")
             base_tp = tp[0]
-            if name == "static-nodes.conf" and (p == root / "run/tmpfiles.d/static-nodes.conf"):
+            if name in ("static-nodes.conf", "kmod.conf") and (p == root / "run/tmpfiles.d" / name):
                 if base_tp == "c":
                     if len(posix_toks) < 6 or tp != "c!" or posix_toks[2] != "0600" or posix_toks[3] != "-" or posix_toks[4] != "-" or posix_toks[5] != "-":
-                        fail(f"unexpected static-nodes.conf node entry in {p}: {s!r}")
+                        fail(f"unexpected {name} node entry in {p}: {s!r}")
                     continue
                 elif base_tp == "d":
                     if len(posix_toks) != 6 or arg7 is not None or tp != "d" or posix_toks[2] != "0755" or posix_toks[3] != "-" or posix_toks[4] != "-" or posix_toks[5] != "-":
-                        fail(f"unexpected static-nodes.conf dir entry in {p}: {s!r}")
+                        fail(f"unexpected {name} dir entry in {p}: {s!r}")
                     if any(ch in unq for ch in TMPF_GLOB_META) or not unq.startswith("/dev/") or unq.startswith("//") or "//" in unq or posixpath.normpath(unq) != unq:
-                        fail(f"unsafe path in static-nodes.conf dir entry in {p}: {s!r}")
+                        fail(f"unsafe path in {name} dir entry in {p}: {s!r}")
                     if touches_protected_dev_path(unq) or unq in ("/", "/dev", "/dev/dri", "/dev/accel"):
-                        fail(f"protected path in static-nodes.conf dir entry in {p}: {s!r}")
+                        fail(f"protected path in {name} dir entry in {p}: {s!r}")
                     continue
-                fail(f"unexpected static-nodes.conf entry type in {p}: {s!r}")
+                fail(f"unexpected {name} entry type in {p}: {s!r}")
             if base_tp in ("c", "b"):
                 fail(f"forbidden device-node tmpfiles entry {tp!r} in {p}: {s!r}")
             items.append((p, s, raw_toks, posix_toks, arg7))

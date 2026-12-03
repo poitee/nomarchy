@@ -65,7 +65,9 @@ file_permissions=(
   ["/root/.automated_script.sh"]="0:0:755"
   ["/root/.gnupg"]="0:0:700"
   ["/usr/local/bin/choose-mirror"]="0:0:755"
+  ["/usr/local/bin/nomarchy"]="0:0:755"
   ["/usr/local/bin/nomarchy-install"]="0:0:755"
+  ["/usr/share/nomarchy/bin/nomarchy"]="0:0:755"
 )
 EOF
 
@@ -83,6 +85,8 @@ if ! grep -q '^\[omarchy\]' "$PROFILE_DIR/pacman.conf"; then
   ' "$PROFILE_DIR/pacman.conf" > "$tmp_pac"
   mv "$tmp_pac" "$PROFILE_DIR/pacman.conf"
 fi
+mkdir -p "$PROFILE_DIR/airootfs/etc"
+install -m 0644 "$PROFILE_DIR/pacman.conf" "$PROFILE_DIR/airootfs/etc/pacman.conf"
 
 python3 - "$PROFILE_DIR/packages.x86_64" <<'PY'
 import pathlib, sys
@@ -96,10 +100,20 @@ for x in add:
 p.write_text("\n".join(sorted(set(pkgs))) + "\n")
 PY
 
-# Ensure VGA + headless serial console output on systemd-boot, syslinux, and grub configs
+# Ensure VGA + headless serial console output on systemd-boot and syslinux, plus Nomarchy boot branding
 sed -i 's/%KERNEL_PARAMS%/console=tty0 console=ttyS0,115200 %KERNEL_PARAMS%/' \
   "$PROFILE_DIR/efiboot/loader/entries/01-archiso-linux.conf" \
   "$PROFILE_DIR/syslinux/archiso_sys-linux.cfg"
+sed -i 's/Arch Linux install medium/Nomarchy Server Installer/g' \
+  "$PROFILE_DIR/efiboot/loader/entries/01-archiso-linux.conf" \
+  "$PROFILE_DIR/syslinux/archiso_sys-linux.cfg"
+if [[ -f "$PROFILE_DIR/efiboot/loader/loader.conf" ]]; then
+  cat > "$PROFILE_DIR/efiboot/loader/loader.conf" <<'EOF'
+timeout 5
+default 01-archiso-linux.conf
+beep off
+EOF
+fi
 
 # Clean desktop/accessibility service links pulled from releng airootfs
 rm -f \
@@ -136,6 +150,12 @@ if [[ $- == *i* && -t 0 && -t 1 && -z ${NOMARCHY_WELCOME_SHOWN:-} ]]; then
 fi
 EOF
 chmod 0644 "$PROFILE_DIR/airootfs/etc/profile.d/nomarchy-live-welcome.sh"
+cat >> "$PROFILE_DIR/airootfs/root/.zlogin" <<'EOF'
+
+if [[ -r /etc/profile.d/nomarchy-live-welcome.sh ]]; then
+  source /etc/profile.d/nomarchy-live-welcome.sh
+fi
+EOF
 
 # Bundle Nomarchy Server payload and installer CLI into live environment
 SHARE_DST="$PROFILE_DIR/airootfs/usr/share/nomarchy"

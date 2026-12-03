@@ -370,7 +370,7 @@ EOF
 fi
 cat > "$MNT/etc/issue" <<'EOF'
 
-Nomarchy (\n) — Omarchy Server Edition | Kernel \r (\l)
+Nomarchy (\n) - Omarchy Server Edition | Kernel \r (\l)
 IPv4: \4   IPv6: \6
 
 Connect via SSH: ssh owner@\4

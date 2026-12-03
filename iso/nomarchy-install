@@ -213,8 +213,7 @@ run_wizard() {
       echo "Passwords did not match; try again."
       continue
     fi
-    umask 077
-    printf '%s\n' "$pw1" > "$pw_tmp"
+    ( umask 077 && printf '%s\n' "$pw1" > "$pw_tmp" )
     OWNER_PW_FILE="$pw_tmp"
     unset pw1 pw2
     break
@@ -335,6 +334,7 @@ EFI_PART=$(part_path "$DISK" 1)
 ROOT_PART=$(part_path "$DISK" 2)
 DATA_PART=$(part_path "$DISK" 3)
 
+umask 022
 echo "=== [1/6] Partitioning and formatting $DISK ==="
 wipefs -af "$DISK"
 sfdisk --quiet "$DISK" <<EOF
@@ -367,6 +367,7 @@ mount -o noatime,ssd,discard=async,space_cache=v2,commit=60,subvol=@home "$ROOT_
 mount -o compress=zstd:1,noatime,ssd,discard=async,space_cache=v2,commit=60,subvol=@omarchy-state "$ROOT_PART" "$MNT/var/lib/omarchy/state"
 mount -o noatime,commit=60,data=ordered "$DATA_PART" "$MNT/data"
 mount "$EFI_PART" "$MNT/boot"
+chmod 0755 "$MNT" "$MNT/boot" "$MNT/home" "$MNT/data"
 
 PART2_UUID=$(blkid -s PARTUUID -o value "$ROOT_PART")
 [[ -n $PART2_UUID ]] || { echo "Failed to read PARTUUID for $ROOT_PART" >&2; exit 1; }
@@ -407,7 +408,24 @@ for p in sorted(set(kept + extra + runtime)):
     print(p)
 PY
 )
-pacstrap -c -P "$MNT" "${PKGS[@]}"
+if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files pacman-init.service >/dev/null 2>&1; then
+  systemctl start pacman-init.service || true
+fi
+if ! grep -q '^\[omarchy\]' /etc/pacman.conf; then
+  tmp_pac=$(mktemp)
+  awk '
+    /^\[core\]/ && !done {
+      print "[omarchy]"
+      print "SigLevel = Required DatabaseOptional"
+      print "Server = https://pkgs.omarchy.org/stable/$arch"
+      print ""
+      done = 1
+    }
+    { print }
+  ' /etc/pacman.conf > "$tmp_pac"
+  mv "$tmp_pac" /etc/pacman.conf
+fi
+pacstrap -P "$MNT" "${PKGS[@]}"
 
 echo "=== [3/6] Installing Nomarchy configs, sandbox binary, and services ==="
 mkdir -p "$MNT/usr/share/omarchy/bin" \
@@ -442,7 +460,7 @@ for bf in omarchy-edition omarchy-edition-server omarchy-dev-check-server-packag
   install -m 0755 "$NOMARCHY_SHARE/bin/$bf" "$MNT/usr/share/omarchy/bin/$bf"
   ln -sf "/usr/share/omarchy/bin/$bf" "$MNT/usr/bin/$bf"
 done
-if [[ -x "$NOMARCHY_SHARE/bin/nomarchy" ]]; then
+if [[ -f "$NOMARCHY_SHARE/bin/nomarchy" ]]; then
   install -m 0755 "$NOMARCHY_SHARE/bin/nomarchy" "$MNT/usr/share/omarchy/bin/nomarchy"
   ln -sf /usr/share/omarchy/bin/nomarchy "$MNT/usr/bin/nomarchy"
 fi
@@ -560,7 +578,7 @@ ln -sf ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
 
 cat > "$MNT/etc/issue" <<EOF
 
-Nomarchy (\n) — Omarchy Server Edition | Kernel \r (\l)
+Nomarchy (\n) - Omarchy Server Edition | Kernel \r (\l)
 IPv4: \4   IPv6: \6
 
 Connect via SSH: ssh ${ADMIN_USER}@\4
@@ -649,7 +667,7 @@ else
   fi
 fi
 arch-chroot "$MNT" chown 1000:1000 "/home/${ADMIN_USER}/.ssh/authorized_keys"
-chmod 0600 "/home/${ADMIN_USER}/.ssh/authorized_keys"
+chmod 0600 "$MNT/home/${ADMIN_USER}/.ssh/authorized_keys"
 
 if [[ $pw_is_set -eq 1 ]]; then
   cat > "$MNT/etc/sudoers.d/10-wheel" <<'EOF'
@@ -704,6 +722,13 @@ EOF
 rm -rf "$MNT/boot/"initramfs-*.img "$MNT/boot/"vmlinuz-* "$MNT/boot/limine.conf"* "$MNT/boot/EFI/Linux" "$MNT/boot/EFI/limine" 2>/dev/null || true
 mkdir -p "$MNT/boot/EFI/BOOT"
 arch-chroot "$MNT" /usr/bin/mkinitcpio -P
+
+if [[ $GENERIC_MODE -eq 0 && -d /sys/firmware/efi/efivars ]] && command -v efibootmgr >/dev/null 2>&1; then
+  while read -r bootnum; do
+    [[ -n $bootnum ]] && efibootmgr -q -b "$bootnum" -B || true
+  done < <(efibootmgr | awk '/^Boot[0-9A-Fa-f]{4}\*?[[:space:]]+(Limine|Nomarchy)/ { sub(/^Boot/, "", $1); sub(/\*$/, "", $1); print $1 }')
+  efibootmgr -q -c -d "$DISK" -p 1 -L "Nomarchy" -l '\EFI\BOOT\BOOTX64.EFI' || true
+fi
 
 echo "=== [6/6] Enabling server units & finalizing install ==="
 arch-chroot "$MNT" systemctl set-default multi-user.target

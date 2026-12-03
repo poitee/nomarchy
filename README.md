@@ -6,7 +6,7 @@
 
 Headless Arch/Omarchy Linux server profile (`edition: server`) tuned for private local inference and isolated multi-agent development workspaces.
 
-[Features](docs/FEATURES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Upstream Sync](docs/UPSTREAM-SYNC.md) · [Attributions](docs/ATTRIBUTIONS.md) · [RFC Specification](docs/RFC-omarchy-server-ai.md)
+[ISO Install Walkthrough](docs/INSTALL-ISO.md) · [Features](docs/FEATURES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Upstream Sync](docs/UPSTREAM-SYNC.md) · [Attributions](docs/ATTRIBUTIONS.md) · [RFC Specification](docs/RFC-omarchy-server-ai.md)
 
 ![Live Nomarchy Server session showing status banner, storage, zram, device lockdown, and sandbox isolation](assets/terminal-live.png)
 
@@ -163,7 +163,7 @@ omarchy-worktree remove /data/workspaces/myrepo agent-task-1
 ## Releases & CI Pipeline
 
 - **Continuous Integration ([ci.yml](.github/workflows/ci.yml)):** Every push/PR checks shell syntax + `shellcheck`, Python bytecode compilation, `-Werror` compilation of `omarchy-sandbox-run.c`, JSON schemas, live Arch package resolution (`pacman -Sp`), and `caddy adapt` validation across all Caddy configs inside `archlinux:latest`.
-- **Automated Releases ([release-images.yml](.github/workflows/release-images.yml)):** Pushing a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or triggering `workflow_dispatch` builds and attests both release assets:
+- **Automated Releases ([release-images.yml](.github/workflows/release-images.yml)):** Pushing a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or triggering `workflow_dispatch` builds and attests the release assets (see the **[step-by-step ISO Installation Walkthrough](docs/INSTALL-ISO.md)** for full screenshots, Wi-Fi `iwctl`, Proxmox VE setup, and unattended/cloud-init examples):
   - `nomarchy-server-<version>-x86_64.iso` — UEFI/BIOS headless live installer built via [build-server-iso.sh](scripts/build-server-iso.sh) (`archiso`), auto-logging in on both VGA (`tty1`) and serial (`ttyS0`) consoles with live IPv4/disk discovery (`iwctl` ready for Wi-Fi) and [nomarchy-install](iso/nomarchy-install):
     - **Guided wizard (`nomarchy-install`):** Checks network/Wi-Fi, lists target disks & root/data split, prompts for hostname, timezone, admin username, hidden password (`sudo` + console), and SSH access (GitHub `.keys`, pasted/file public key, or opt-in password SSH).
     - **Unattended CLI (`--disk /dev/sdX --username ... --github-user ... --owner-pw-file ... --yes`):** Scriptable bare-metal or VM install (`--allow-ssh-password`, `--generic` for `cloud-init`).
@@ -172,6 +172,8 @@ omarchy-worktree remove /data/workspaces/myrepo agent-task-1
   - `nomarchy-server-<version>-1-x86_64.pkg.tar.zst` — Arch package (`packaging/nomarchy-server/PKGBUILD`) for safe in-place `pacman -U` upgrades on running servers (`backup=()` preserves `/etc` customizations via `.pacnew`).
   - `SHA256SUMS` — checksum manifest + SLSA build provenance attestations.
 - **Automated Upstream Sync ([upstream-sync.yml](.github/workflows/upstream-sync.yml)):** Weekly drift check against `omacom/omarchy@quattro` ([UPSTREAM.json](UPSTREAM.json), [sync-upstream-omarchy.py](scripts/sync-upstream-omarchy.py)) that safely defaults new upstream packages to `omarchy-server.dropped`, verifies `pacman -Sp` resolution, and opens a reviewable Sync PR (see [docs/UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md)).
+
+[![Nomarchy Guided ISO Installer Wizard](assets/iso-02-guided-wizard.png)](docs/INSTALL-ISO.md)
 
 **Local ISO build on Arch Linux:**
 
@@ -198,7 +200,7 @@ sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-
 | [scripts/](scripts/) | Image builder ([build-server-image.sh](scripts/build-server-image.sh)), ISO builder ([build-server-iso.sh](scripts/build-server-iso.sh)), and Arch repo CI bootstrap ([ci-bootstrap-omarchy-repo.sh](scripts/ci-bootstrap-omarchy-repo.sh)) |
 | [packaging/](packaging/) | Arch Linux `nomarchy-server` `PKGBUILD` & `.install` hook (`backup=()` safe in-place server upgrades) |
 | [.github/workflows/](.github/workflows/) | [ci.yml](.github/workflows/ci.yml), [release-images.yml](.github/workflows/release-images.yml), and [upstream-sync.yml](.github/workflows/upstream-sync.yml) |
-| [docs/](docs/) | [FEATURES.md](docs/FEATURES.md), [BENCHMARKS.md](docs/BENCHMARKS.md), [UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md), [ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md), [RFC-omarchy-server-ai.md](docs/RFC-omarchy-server-ai.md) |
+| [docs/](docs/) | [INSTALL-ISO.md](docs/INSTALL-ISO.md), [FEATURES.md](docs/FEATURES.md), [BENCHMARKS.md](docs/BENCHMARKS.md), [UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md), [ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md), [RFC-omarchy-server-ai.md](docs/RFC-omarchy-server-ai.md) |
 
 ## Attributions Summary
 
