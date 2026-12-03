@@ -67,7 +67,8 @@ file_permissions=(
   ["/usr/local/bin/choose-mirror"]="0:0:755"
   ["/usr/local/bin/nomarchy"]="0:0:755"
   ["/usr/local/bin/nomarchy-install"]="0:0:755"
-  ["/usr/share/nomarchy/bin/nomarchy"]="0:0:755"
+  ["/usr/share/nomarchy/bin/"]="0:0:755"
+  ["/usr/share/nomarchy/scripts/sync-upstream-omarchy.py"]="0:0:755"
 )
 EOF
 

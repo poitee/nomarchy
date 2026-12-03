@@ -503,6 +503,7 @@ install -m 0644 "$NOMARCHY_SHARE/default/sysctl.d/99-omarchy-server.conf" "$MNT/
 install -m 0644 "$NOMARCHY_SHARE/default/security/limits.d/99-omarchy-server.conf" "$MNT/etc/security/limits.d/99-omarchy-server.conf"
 if [[ $ADMIN_USER != "owner" ]]; then
   sed -i "s/^owner /${ADMIN_USER} /" "$MNT/etc/security/limits.d/99-omarchy-server.conf"
+  sed -i -E "s/\bowner([[:space:]]+)owner\b/${ADMIN_USER}\1${ADMIN_USER}/g" "$MNT/etc/tmpfiles.d/omarchy-server.conf"
 fi
 install -m 0644 "$NOMARCHY_SHARE/default/git/gitconfig" "$MNT/etc/gitconfig"
 install -m 0644 "$NOMARCHY_SHARE/default/network/20-wired.network" "$MNT/etc/systemd/network/20-wired.network"
