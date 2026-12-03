@@ -66,6 +66,22 @@ static int add_workspace(const char *raw_path, char workspaces[][PATH_MAX], size
     return 0;
 }
 
+static void print_usage(FILE *stream) {
+    fprintf(
+        stream,
+        "Usage: omarchy-sandbox-run [--net none|gateway-only] [--uid user] [--workspace dir]... -- cmd...\n"
+        "\n"
+        "Nomarchy Bubblewrap workspace sandbox launcher (masks /data/agent-accounts).\n"
+        "Options:\n"
+        "  --net <mode>       none (default, zero-fork C exec) or gateway-only (Caddy UNIX proxy)\n"
+        "  --uid <user|uid>   Drop privileges to target user/UID (requires root)\n"
+        "  --workspace <dir>  Read-write bind mount (max %d; allowed prefixes: /data/workspaces/, /home/, /tmp/)\n"
+        "  --rw <dir>         Alias for --workspace <dir>\n"
+        "  -h, --help         Show this help and exit\n",
+        MAX_WORKSPACES
+    );
+}
+
 int main(int argc, char **argv) {
     const char *net_mode = "none";
     const char *target_uid = NULL;
@@ -74,7 +90,10 @@ int main(int argc, char **argv) {
     int idx = 1;
 
     while (idx < argc) {
-        if (strcmp(argv[idx], "--net") == 0) {
+        if (strcmp(argv[idx], "-h") == 0 || strcmp(argv[idx], "--help") == 0) {
+            print_usage(stdout);
+            return 0;
+        } else if (strcmp(argv[idx], "--net") == 0) {
             if (idx + 1 >= argc) {
                 fprintf(stderr, "--net requires none|gateway-only\n");
                 return 2;
@@ -113,7 +132,7 @@ int main(int argc, char **argv) {
     }
 
     if (idx >= argc) {
-        fprintf(stderr, "Usage: omarchy-sandbox-run [--net none|gateway-only] [--uid user] [--workspace dir]... -- cmd...\n");
+        print_usage(stderr);
         return 2;
     }
 

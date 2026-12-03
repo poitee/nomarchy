@@ -53,6 +53,19 @@ cargo test --locked --manifest-path tui/Cargo.toml
 | `-V`, `--version` | — | Print `nomarchy <version>` and exit. |
 | `-h`, `--help` | — | Print CLI help and exit. |
 
+### Non-Interactive CLI & Agent Subcommands
+
+When invoked without a TTY, bare `nomarchy` exits cleanly with status `2` and prints non-interactive automation commands instead of corrupting scripts or CI pipes:
+
+| Subcommand | Output / Behavior | Use Case |
+|---|---|---|
+| `nomarchy status [--json] [--demo]` | Human summary or `nomarchy-host/1` JSON (`--json` alone is an alias) | Fast telemetry snapshot of CPU, RAM, zram, GPUs, disks, slices, roles & lockdown |
+| `nomarchy doctor [--json] [--demo]` | 10-point health & security audit (`nomarchy-doctor/1`, exits `0` ok / `1` fail) | Pre-flight readiness check for operators and AI agents |
+| `nomarchy actions [--json]` | Human catalog or `nomarchy-actions/1` JSON listing all `79` actions | Capability discovery and automation |
+| `nomarchy skill` / `nomarchy --skill` | Prints the embedded [skills.md](../skills.md) handbook | Instant architecture & safety context for AI agents |
+| `nomarchy worktree <args...>` | Delegates to `omarchy-worktree` (`create`, `list`, `remove`) | Per-task isolated Git worktrees on `/data/workspaces` |
+| `nomarchy sandbox <args...>` | Delegates to `omarchy-sandbox-run` (`--net none \| gateway-only`) | Bubblewrap workspace sandboxing masking `/data/agent-accounts` |
+
 ---
 
 ## Visual Walkthrough

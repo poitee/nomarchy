@@ -42,12 +42,15 @@ jobs:
             scripts/build-server-image.sh
             scripts/build-server-iso.sh
             scripts/ci-bootstrap-omarchy-repo.sh
+            scripts/sync-host.sh
             iso/nomarchy-install
           )
           bash -n "${sh_files[@]}"
           shellcheck -s bash -S warning "${sh_files[@]}"
           ./iso/nomarchy-install --help >/dev/null
           ./scripts/build-server-iso.sh --help >/dev/null
+          ./bin/omarchy-worktree --help >/dev/null
+          ./scripts/sync-host.sh --dry-run >/dev/null
 
       - name: Check Python syntax and compile sandbox C launcher
         run: |
@@ -62,6 +65,7 @@ jobs:
           mkdir -p /tmp/nomarchy-bin
           gcc -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
             lib/server/omarchy-sandbox-run.c -o /tmp/nomarchy-bin/omarchy-sandbox-run
+          /tmp/nomarchy-bin/omarchy-sandbox-run --help >/dev/null
           rm -rf /tmp/nomarchy-bin
 
       - name: Build, lint, and test Rust TUI (nomarchy)
@@ -71,6 +75,7 @@ jobs:
           cargo build --release --locked --manifest-path tui/Cargo.toml
           ./tui/target/release/nomarchy --version
           ./tui/target/release/nomarchy --help >/dev/null
+          ./tui/target/release/nomarchy skill >/dev/null
 
       - name: Validate package manifest invariants and JSON tool outputs
         run: |
@@ -93,7 +98,27 @@ jobs:
           ))
           assert status["schema"] == "server-status/1"
           assert "memory_mib" in status and "maintenance" in status
-          print("SCHEMA_OK", limits, status["schema"])
+
+          tui_host = json.loads(subprocess.check_output(
+              ["./tui/target/release/nomarchy", "status", "--json", "--demo"],
+              text=True,
+          ))
+          assert tui_host["schema"] == "nomarchy-host/1"
+
+          tui_doc = json.loads(subprocess.check_output(
+              ["./tui/target/release/nomarchy", "doctor", "--json", "--demo"],
+              text=True,
+          ))
+          assert tui_doc["schema"] == "nomarchy-doctor/1"
+          assert tui_doc["ok"] is True
+
+          tui_act = json.loads(subprocess.check_output(
+              ["./tui/target/release/nomarchy", "actions", "--json"],
+              text=True,
+          ))
+          assert tui_act["schema"] == "nomarchy-actions/1"
+          assert tui_act["count"] == 79
+          print("SCHEMA_OK", limits, status["schema"], tui_doc["schema"], tui_act["schema"])
           PY
 
   arch-package-and-caddy:

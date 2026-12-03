@@ -13,13 +13,26 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use std::io::{self, Stdout};
+use serde::Serialize;
+use std::io::{self, IsTerminal, Stdout};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use system::{CommandSpec, is_root_user, run_captured, sudo_needs_password};
+use system::{
+    CommandSpec, DoctorStatus, HostSnapshot, is_root_user, probe_host, run_captured, run_doctor,
+    sudo_needs_password,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const SKILLS_MD: &str = include_str!("../../skills.md");
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelperKind {
+    Worktree,
+    Sandbox,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CliArgs {
     demo: bool,
     read_only: bool,
@@ -28,7 +41,132 @@ struct CliArgs {
     theme: Option<theme::ThemeId>,
 }
 
-fn parse_args() -> Result<Option<CliArgs>, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CommandMode {
+    Tui(CliArgs),
+    Status { json: bool, demo: bool },
+    Doctor { json: bool, demo: bool },
+    Actions { json: bool },
+    Skill,
+    ExecHelper { helper: HelperKind, args: Vec<String> },
+}
+
+fn help_text() -> String {
+    format!(
+        "nomarchy {} — Headless Server Management TUI & CLI for Nomarchy\n  \
+         Independent headless Arch Linux server OS (unofficial; not affiliated with Omarchy)\n\n\
+         Usage:\n  \
+         nomarchy [tui options]\n  \
+         nomarchy <subcommand> [options]\n\n\
+         Interactive TUI Options:\n  \
+         --perf            Open directly in Live Performance Graphs view\n  \
+         --theme <slug>    Start with theme (tokyo-night, catppuccin-mocha, gruvbox-dark,\n  \
+                           nord, kanagawa, everforest, rose-pine, matte-black)\n  \
+         --ascii           Use ASCII-only borders/bars (for serial consoles)\n  \
+         --read-only       Block all mutating commands (safe inspection mode)\n  \
+         --demo            Use simulated host telemetry (for preview/testing)\n\n\
+         CLI & Agent Subcommands (Non-Interactive / Zero TTY):\n  \
+         status [--json] [--demo]   Print host summary or nomarchy-host/1 JSON\n  \
+         --json [--demo]            Alias for: nomarchy status --json\n  \
+         doctor [--json] [--demo]   Run security/lockdown/storage audit (exit 0/1)\n  \
+         actions [--json]           List all 79 actions (nomarchy-actions/1 JSON)\n  \
+         skill | --skill            Print embedded skills.md for AI agents\n  \
+         worktree <args...>         Manage /data/workspaces worktrees (omarchy-worktree)\n  \
+         sandbox <args...>          Run sandboxed command (omarchy-sandbox-run)\n\n\
+         Global Options:\n  \
+         -V, --version     Show version\n  \
+         -h, --help        Show this help",
+        VERSION
+    )
+}
+
+fn parse_status_or_doctor(
+    subcmd: &str,
+    default_json: bool,
+    rest: Vec<String>,
+) -> Result<Option<CommandMode>, String> {
+    let mut json = default_json;
+    let mut demo = false;
+    for arg in rest {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{}", help_text());
+                return Ok(None);
+            }
+            "--json" => json = true,
+            "--demo" => demo = true,
+            other => {
+                return Err(format!(
+                    "Unknown option '{}' for '{}' (try --help)",
+                    other, subcmd
+                ));
+            }
+        }
+    }
+    if subcmd == "doctor" {
+        Ok(Some(CommandMode::Doctor { json, demo }))
+    } else {
+        Ok(Some(CommandMode::Status { json, demo }))
+    }
+}
+
+fn parse_args_from<I, S>(iter: I) -> Result<Option<CommandMode>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let raw: Vec<String> = iter.into_iter().map(Into::into).collect();
+    if let Some(first) = raw.first().map(String::as_str) {
+        match first {
+            "status" => return parse_status_or_doctor("status", false, raw.into_iter().skip(1).collect()),
+            "--json" => return parse_status_or_doctor("status", true, raw.into_iter().skip(1).collect()),
+            "doctor" => return parse_status_or_doctor("doctor", false, raw.into_iter().skip(1).collect()),
+            "actions" => {
+                let mut json = false;
+                for arg in raw.into_iter().skip(1) {
+                    match arg.as_str() {
+                        "-h" | "--help" => {
+                            println!("{}", help_text());
+                            return Ok(None);
+                        }
+                        "--json" => json = true,
+                        other => {
+                            return Err(format!("Unknown option '{}' for 'actions' (try --help)", other));
+                        }
+                    }
+                }
+                return Ok(Some(CommandMode::Actions { json }));
+            }
+            "skill" | "--skill" => {
+                if let Some(arg) = raw.get(1) {
+                    match arg.as_str() {
+                        "-h" | "--help" => {
+                            println!("{}", help_text());
+                            return Ok(None);
+                        }
+                        other => {
+                            return Err(format!("Unknown option '{}' for 'skill' (try --help)", other));
+                        }
+                    }
+                }
+                return Ok(Some(CommandMode::Skill));
+            }
+            "worktree" => {
+                return Ok(Some(CommandMode::ExecHelper {
+                    helper: HelperKind::Worktree,
+                    args: raw.into_iter().skip(1).collect(),
+                }));
+            }
+            "sandbox" => {
+                return Ok(Some(CommandMode::ExecHelper {
+                    helper: HelperKind::Sandbox,
+                    args: raw.into_iter().skip(1).collect(),
+                }));
+            }
+            _ => {}
+        }
+    }
+
     let mut args = CliArgs {
         demo: false,
         read_only: false,
@@ -40,25 +178,11 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
         theme: None,
     };
 
-    let mut iter = std::env::args().skip(1);
+    let mut iter = raw.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => {
-                println!(
-                    "nomarchy {} — Headless Server Management TUI for Nomarchy\n  \
-                     Independent headless Arch Linux server OS (unofficial; not affiliated with Omarchy)\n\n\
-                     Usage:\n  nomarchy [options]\n\n\
-                     Options:\n  \
-                     --perf            Open directly in Live Performance Graphs view\n  \
-                     --theme <slug>    Start with theme (tokyo-night, catppuccin-mocha, gruvbox-dark,\n  \
-                                       nord, kanagawa, everforest, rose-pine, matte-black)\n  \
-                     --ascii           Use ASCII-only borders/bars (for serial consoles)\n  \
-                     --read-only       Block all mutating commands (safe inspection mode)\n  \
-                     --demo            Use simulated host telemetry (for preview/testing)\n  \
-                     -V, --version     Show version\n  \
-                     -h, --help        Show this help",
-                    VERSION
-                );
+                println!("{}", help_text());
                 return Ok(None);
             }
             "-V" | "--version" => {
@@ -80,7 +204,235 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
             other => return Err(format!("Unknown argument: {} (try --help)", other)),
         }
     }
-    Ok(Some(args))
+    Ok(Some(CommandMode::Tui(args)))
+}
+
+#[derive(Debug, Serialize)]
+struct StatusJsonEnvelope {
+    schema: &'static str,
+    version: &'static str,
+    lockdown_all_ok: bool,
+    mem_pct: u16,
+    host: HostSnapshot,
+}
+
+fn build_status_json(host: HostSnapshot) -> StatusJsonEnvelope {
+    let lockdown_all_ok = host.lockdown_all_ok();
+    let mem_pct = host.mem_pct();
+    StatusJsonEnvelope {
+        schema: "nomarchy-host/1",
+        version: VERSION,
+        lockdown_all_ok,
+        mem_pct,
+        host,
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct ActionEntry {
+    id: String,
+    section: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    badge: &'static str,
+    requires_sudo: bool,
+    interactive_tty: bool,
+    read_only_safe: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct ActionsJsonEnvelope {
+    schema: &'static str,
+    count: usize,
+    actions: Vec<ActionEntry>,
+}
+
+fn build_actions_json() -> ActionsJsonEnvelope {
+    let actions: Vec<ActionEntry> = menu::all_actions()
+        .into_iter()
+        .map(|a| ActionEntry {
+            id: a.action.id_slug(),
+            section: a.section,
+            title: a.title,
+            subtitle: a.subtitle,
+            badge: a.badge.label(),
+            requires_sudo: a.badge.requires_sudo(),
+            interactive_tty: a.badge.interactive_tty(),
+            read_only_safe: a.badge.read_only_safe(),
+        })
+        .collect();
+    let count = actions.len();
+    ActionsJsonEnvelope {
+        schema: "nomarchy-actions/1",
+        count,
+        actions,
+    }
+}
+
+fn snapshot_for(demo: bool) -> HostSnapshot {
+    if demo {
+        HostSnapshot::demo()
+    } else {
+        probe_host()
+    }
+}
+
+fn print_status_human(host: &HostSnapshot) {
+    let roles = if host.roles.is_empty() {
+        "none".to_string()
+    } else {
+        host.roles.join(", ")
+    };
+    let ips = if host.ipv4_addrs.is_empty() {
+        "none".to_string()
+    } else {
+        host.ipv4_addrs.join(", ")
+    };
+    let lockdown = if host.lockdown_all_ok() {
+        "0660 OK"
+    } else {
+        "CHECK"
+    };
+    println!(
+        "Nomarchy Host Status — {} (edition: {}, kernel: {}, up: {})",
+        host.hostname,
+        host.edition,
+        host.kernel,
+        host.uptime_human()
+    );
+    println!(
+        "  Compute   : {} cores · load {} / {} / {} · RAM {}/{} MiB ({}%) · zram {}/{} MiB",
+        host.cpu_cores,
+        host.load_1,
+        host.load_5,
+        host.load_15,
+        host.mem_used_mib,
+        host.mem_total_mib,
+        host.mem_pct(),
+        host.zram_used_mib,
+        host.zram_total_mib
+    );
+    println!("  Roles     : {}", roles);
+    println!("  Network   : IPv4 [{}] · tailscale: {}", ips, host.tailscale_state);
+    println!(
+        "  Security  : lockdown {} · /data/agent-accounts {} · egress {} ({})",
+        lockdown,
+        host.agent_accounts_mode.as_deref().unwrap_or("absent"),
+        if host.egress_socket_up { "UP" } else { "DOWN" },
+        host.egress_mode
+    );
+    println!(
+        "  Systemd   : {} running · {} failed · maint={} · reboot_req={}",
+        host.running_services, host.failed_units, host.maintenance_state, host.reboot_required
+    );
+    for d in &host.disks {
+        println!(
+            "  Disk      : {:<8} {:<6} {:.1}/{:.1} GiB ({}%)",
+            d.mount, d.fstype, d.used_gib, d.total_gib, d.pct
+        );
+    }
+    if !host.workspaces.is_empty() {
+        println!("  Workspaces: {}", host.workspaces.join(", "));
+    }
+}
+
+fn print_doctor_human(host: &HostSnapshot) -> i32 {
+    let report = run_doctor(host);
+    println!(
+        "Nomarchy Doctor — {} (overall: {})",
+        report.hostname,
+        if report.ok { "OK" } else { "FAILED" }
+    );
+    for chk in &report.checks {
+        let tag = match chk.status {
+            DoctorStatus::Pass => "PASS",
+            DoctorStatus::Warn => "WARN",
+            DoctorStatus::Fail => "FAIL",
+        };
+        println!("  [{:<4}] {:<22} {} ({})", tag, chk.id, chk.summary, chk.detail);
+    }
+    println!(
+        "Summary: {} pass, {} warn, {} fail",
+        report.summary.pass, report.summary.warn, report.summary.fail
+    );
+    if report.ok { 0 } else { 1 }
+}
+
+fn print_actions_human() {
+    let catalog = build_actions_json();
+    let mut current_sec = "";
+    for entry in &catalog.actions {
+        if entry.section != current_sec {
+            current_sec = entry.section;
+            println!("\n[{}]", current_sec);
+        }
+        println!(
+            "  {:<28} [{:<8}] {} — {}",
+            entry.id, entry.badge, entry.title, entry.subtitle
+        );
+    }
+    println!("\nTotal actions: {}", catalog.count);
+}
+
+fn resolve_helper_bin(helper: HelperKind) -> String {
+    let mut candidates: Vec<PathBuf> = match helper {
+        HelperKind::Worktree => vec![PathBuf::from("/usr/share/omarchy/bin/omarchy-worktree")],
+        HelperKind::Sandbox => {
+            vec![PathBuf::from("/usr/share/omarchy/lib/server/omarchy-sandbox-run")]
+        }
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        match helper {
+            HelperKind::Worktree => {
+                candidates.push(dir.join("omarchy-worktree"));
+                candidates.push(dir.join("../../bin/omarchy-worktree"));
+                candidates.push(dir.join("../../../bin/omarchy-worktree"));
+            }
+            HelperKind::Sandbox => {
+                candidates.push(dir.join("../lib/server/omarchy-sandbox-run"));
+                candidates.push(dir.join("../../../lib/server/omarchy-sandbox-run"));
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        match helper {
+            HelperKind::Worktree => candidates.push(cwd.join("bin/omarchy-worktree")),
+            HelperKind::Sandbox => candidates.push(cwd.join("lib/server/omarchy-sandbox-run")),
+        }
+    }
+    for cand in candidates {
+        if cand.is_file() {
+            return cand.to_string_lossy().into_owned();
+        }
+    }
+    match helper {
+        HelperKind::Worktree => "omarchy-worktree".to_string(),
+        HelperKind::Sandbox => "omarchy-sandbox-run".to_string(),
+    }
+}
+
+fn run_helper_subcommand(helper: HelperKind, args: &[String]) -> i32 {
+    let prog = resolve_helper_bin(helper);
+    match Command::new(&prog)
+        .args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+    {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(err) => {
+            eprintln!("Failed to execute '{}': {}", prog, err);
+            if matches!(helper, HelperKind::Sandbox) {
+                eprintln!(
+                    "Hint: build via `gcc -O2 -Wall -Wextra -Werror lib/server/omarchy-sandbox-run.c` or install via `sudo ./scripts/sync-host.sh`."
+                );
+            }
+            127
+        }
+    }
 }
 
 fn setup_terminal() -> io::Result<Terminal<CrosstermBackend<Stdout>>> {
@@ -205,14 +557,78 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) ->
 }
 
 fn main() -> io::Result<()> {
-    let args = match parse_args() {
-        Ok(Some(a)) => a,
+    let mode = match parse_args_from(std::env::args().skip(1)) {
+        Ok(Some(m)) => m,
         Ok(None) => return Ok(()),
         Err(msg) => {
             eprintln!("{}", msg);
             std::process::exit(2);
         }
     };
+
+    let args = match mode {
+        CommandMode::Tui(a) => a,
+        CommandMode::Status { json, demo } => {
+            let host = snapshot_for(demo);
+            if json {
+                let env = build_status_json(host);
+                let out = serde_json::to_string_pretty(&env).map_err(io::Error::other)?;
+                println!("{}", out);
+            } else {
+                print_status_human(&host);
+            }
+            return Ok(());
+        }
+        CommandMode::Doctor { json, demo } => {
+            let host = snapshot_for(demo);
+            let code = if json {
+                let report = run_doctor(&host);
+                let out = serde_json::to_string_pretty(&report).map_err(io::Error::other)?;
+                println!("{}", out);
+                if report.ok { 0 } else { 1 }
+            } else {
+                print_doctor_human(&host)
+            };
+            if code != 0 {
+                std::process::exit(code);
+            }
+            return Ok(());
+        }
+        CommandMode::Actions { json } => {
+            if json {
+                let catalog = build_actions_json();
+                let out = serde_json::to_string_pretty(&catalog).map_err(io::Error::other)?;
+                println!("{}", out);
+            } else {
+                print_actions_human();
+            }
+            return Ok(());
+        }
+        CommandMode::Skill => {
+            print!("{}", SKILLS_MD);
+            return Ok(());
+        }
+        CommandMode::ExecHelper { helper, args } => {
+            let code = run_helper_subcommand(helper, &args);
+            if code != 0 {
+                std::process::exit(code);
+            }
+            return Ok(());
+        }
+    };
+
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        eprintln!(
+            "nomarchy: interactive TUI requires a TTY.\n\
+             For scripts and AI agents, use non-interactive subcommands:\n  \
+             nomarchy status --json\n  \
+             nomarchy doctor --json\n  \
+             nomarchy actions --json\n  \
+             nomarchy skill\n  \
+             nomarchy --help"
+        );
+        std::process::exit(2);
+    }
 
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -777,5 +1193,113 @@ mod tests {
             panes = panes_html
         );
         std::fs::write(&out_path, html).unwrap();
+    }
+
+    #[test]
+    fn cli_subcommands_parse_cleanly() {
+        assert_eq!(
+            parse_args_from(["status", "--json", "--demo"]).unwrap(),
+            Some(CommandMode::Status { json: true, demo: true })
+        );
+        assert_eq!(
+            parse_args_from(["--json"]).unwrap(),
+            Some(CommandMode::Status { json: true, demo: false })
+        );
+        assert_eq!(
+            parse_args_from(["doctor", "--json", "--demo"]).unwrap(),
+            Some(CommandMode::Doctor { json: true, demo: true })
+        );
+        assert_eq!(
+            parse_args_from(["actions", "--json"]).unwrap(),
+            Some(CommandMode::Actions { json: true })
+        );
+        assert_eq!(parse_args_from(["skill"]).unwrap(), Some(CommandMode::Skill));
+        assert_eq!(parse_args_from(["--skill"]).unwrap(), Some(CommandMode::Skill));
+        assert_eq!(
+            parse_args_from(["worktree", "list", "/data/workspaces/myrepo"]).unwrap(),
+            Some(CommandMode::ExecHelper {
+                helper: HelperKind::Worktree,
+                args: vec!["list".into(), "/data/workspaces/myrepo".into()],
+            })
+        );
+        assert_eq!(
+            parse_args_from(["sandbox", "--net", "none", "--", "true"]).unwrap(),
+            Some(CommandMode::ExecHelper {
+                helper: HelperKind::Sandbox,
+                args: vec!["--net".into(), "none".into(), "--".into(), "true".into()],
+            })
+        );
+        assert!(parse_args_from(["--bogus-flag"]).is_err());
+        assert!(parse_args_from(["doctor", "--bogus"]).is_err());
+    }
+
+    #[test]
+    fn doctor_passes_on_demo_and_fails_on_0666_lockdown() {
+        let ok_host = HostSnapshot::demo();
+        let ok_rep = run_doctor(&ok_host);
+        assert_eq!(ok_rep.schema, "nomarchy-doctor/1");
+        assert!(ok_rep.ok);
+        assert_eq!(ok_rep.summary.fail, 0);
+
+        let mut bad_host = HostSnapshot::demo();
+        bad_host.lockdown_nodes[0].mode_octal = "0666".into();
+        bad_host.lockdown_nodes[0].ok = false;
+        let bad_rep = run_doctor(&bad_host);
+        assert!(!bad_rep.ok);
+        assert!(bad_rep.summary.fail >= 1);
+        let ld = bad_rep
+            .checks
+            .iter()
+            .find(|c| c.id == "device_lockdown")
+            .unwrap();
+        assert_eq!(ld.status, DoctorStatus::Fail);
+    }
+
+    #[test]
+    fn json_envelopes_expose_expected_schemas_and_all_actions() {
+        let status = build_status_json(HostSnapshot::demo());
+        let status_val: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&status).unwrap()).unwrap();
+        assert_eq!(status_val["schema"], "nomarchy-host/1");
+        assert_eq!(status_val["host"]["edition"], "server");
+
+        let catalog = build_actions_json();
+        let cat_val: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&catalog).unwrap()).unwrap();
+        assert_eq!(cat_val["schema"], "nomarchy-actions/1");
+        assert_eq!(cat_val["count"], 79);
+        assert_eq!(cat_val["actions"].as_array().unwrap().len(), 79);
+    }
+
+    #[test]
+    fn embedded_skill_states_non_affiliation_and_agent_commands() {
+        assert!(SKILLS_MD.contains("Nomarchy is NOT Omarchy"));
+        assert!(SKILLS_MD.contains("nomarchy doctor --json"));
+        assert!(SKILLS_MD.contains("nomarchy sandbox"));
+    }
+
+    #[test]
+    #[ignore]
+    fn export_theme_picker_svg_asset() {
+        let out_svg = std::env::var("NOMARCHY_THEME_SVG_OUT")
+            .unwrap_or_else(|_| "/tmp/nomarchy-tui-05-themes.svg".to_string());
+        let w = 128u16;
+        let h = 36u16;
+        let mut app = App::new(true, false, false, false);
+        app.theme = theme::ThemeId::CatppuccinMocha;
+        app.handle_key(key(KeyCode::Char('8')));
+        app.trigger_action(menu::ActionId::SwitchTuiTheme);
+        app.handle_key(key(KeyCode::Down));
+
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| ui::render(f, &app)).unwrap();
+        let svg = buffer_to_svg(
+            &term,
+            "nomarchy --demo --theme catppuccin-mocha -> Theme Picker",
+        );
+        std::fs::write(out_svg, svg).unwrap();
+        if let Ok(out_html) = std::env::var("NOMARCHY_THEME_HTML_OUT") {
+            std::fs::write(out_html, buffer_to_html(&term)).unwrap();
+        }
     }
 }

@@ -112,6 +112,21 @@ pub enum ActionId {
     PoweroffServer,
 }
 
+impl ActionId {
+    /// Stable kebab-case identifier string for JSON catalogs and automation.
+    pub fn id_slug(self) -> String {
+        let raw = format!("{:?}", self);
+        let mut out = String::with_capacity(raw.len() + 6);
+        for (idx, ch) in raw.chars().enumerate() {
+            if ch.is_uppercase() && idx > 0 {
+                out.push('-');
+            }
+            out.extend(ch.to_lowercase());
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemBadge {
     Submenu,
@@ -132,6 +147,18 @@ impl ItemBadge {
             Self::SudoTty => "sudo·TTY",
             Self::ReadOnly => "view",
         }
+    }
+
+    pub fn requires_sudo(self) -> bool {
+        matches!(self, Self::Sudo | Self::SudoTty)
+    }
+
+    pub fn interactive_tty(self) -> bool {
+        matches!(self, Self::Tty | Self::SudoTty)
+    }
+
+    pub fn read_only_safe(self) -> bool {
+        matches!(self, Self::ReadOnly | Self::Live)
     }
 }
 

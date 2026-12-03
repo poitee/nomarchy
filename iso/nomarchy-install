@@ -430,6 +430,7 @@ pacstrap -P "$MNT" "${PKGS[@]}"
 
 echo "=== [3/6] Installing Nomarchy configs, sandbox binary, and services ==="
 mkdir -p "$MNT/usr/share/omarchy/bin" \
+  "$MNT/usr/share/doc/nomarchy" \
   "$MNT/usr/share/omarchy/lib/server" \
   "$MNT/usr/share/omarchy/install/server/roles" \
   "$MNT/usr/share/omarchy/default" \
@@ -489,6 +490,13 @@ if [[ -f "$NOMARCHY_SHARE/UPSTREAM.json" ]]; then
 fi
 if [[ -f "$NOMARCHY_SHARE/scripts/sync-upstream-omarchy.py" ]]; then
   install -m 0755 "$NOMARCHY_SHARE/scripts/sync-upstream-omarchy.py" "$MNT/usr/share/omarchy/scripts/sync-upstream-omarchy.py"
+fi
+if [[ -f "$NOMARCHY_SHARE/skills.md" ]]; then
+  install -m 0644 "$NOMARCHY_SHARE/skills.md" "$MNT/usr/share/omarchy/skills.md"
+  install -m 0644 "$NOMARCHY_SHARE/skills.md" "$MNT/usr/share/doc/nomarchy/skills.md"
+fi
+if [[ -f "$NOMARCHY_SHARE/AGENTS.md" ]]; then
+  install -m 0644 "$NOMARCHY_SHARE/AGENTS.md" "$MNT/usr/share/doc/nomarchy/AGENTS.md"
 fi
 
 install -m 0644 "$NOMARCHY_SHARE/default/sysusers.d/omarchy-server.conf" "$MNT/etc/sysusers.d/omarchy-server.conf"

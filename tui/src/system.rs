@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Read;
@@ -8,7 +8,7 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DiskStat {
     pub mount: String,
     pub fstype: String,
@@ -17,7 +17,7 @@ pub struct DiskStat {
     pub pct: u16,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DeviceNodeInfo {
     pub path: String,
     pub exists: bool,
@@ -25,7 +25,7 @@ pub struct DeviceNodeInfo {
     pub ok: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct GpuInfo {
     pub card: String,
     pub vendor: String,
@@ -34,14 +34,14 @@ pub struct GpuInfo {
     pub vram_total_mib: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct AgentToolInfo {
     pub name: &'static str,
     pub installed: bool,
     pub path: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SliceStat {
     pub name: String,
     pub memory_current: String,
@@ -51,7 +51,7 @@ pub struct SliceStat {
     pub active_state: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ServiceInfo {
     pub unit: &'static str,
     pub label: &'static str,
@@ -59,7 +59,7 @@ pub struct ServiceInfo {
     pub sub: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct HostSnapshot {
     pub hostname: String,
     pub kernel: String,
@@ -375,6 +375,277 @@ impl HostSnapshot {
             current_shell: "/bin/bash".into(),
             restic_installed: true,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DoctorStatus {
+    Pass,
+    Warn,
+    Fail,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorCheck {
+    pub id: &'static str,
+    pub status: DoctorStatus,
+    pub summary: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorSummary {
+    pub pass: usize,
+    pub warn: usize,
+    pub fail: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorReport {
+    pub schema: &'static str,
+    pub ok: bool,
+    pub hostname: String,
+    pub summary: DoctorSummary,
+    pub checks: Vec<DoctorCheck>,
+}
+
+/// Evaluate host readiness, device lockdown, isolation, storage, and memory headroom.
+pub fn run_doctor(host: &HostSnapshot) -> DoctorReport {
+    let mut checks = Vec::new();
+
+    // 1. Edition identity
+    checks.push(if host.edition == "server" {
+        DoctorCheck {
+            id: "edition",
+            status: DoctorStatus::Pass,
+            summary: "Headless server edition active".into(),
+            detail: "edition=server".into(),
+        }
+    } else {
+        DoctorCheck {
+            id: "edition",
+            status: DoctorStatus::Warn,
+            summary: format!("Unexpected edition '{}'", host.edition),
+            detail: "Expected /etc/omarchy-edition = server".into(),
+        }
+    });
+
+    // 2. Failed systemd units
+    checks.push(if host.failed_units == 0 {
+        DoctorCheck {
+            id: "systemd_failed_units",
+            status: DoctorStatus::Pass,
+            summary: "Zero failed systemd units".into(),
+            detail: format!("{} running services", host.running_services),
+        }
+    } else {
+        DoctorCheck {
+            id: "systemd_failed_units",
+            status: DoctorStatus::Fail,
+            summary: format!("{} failed systemd unit(s)", host.failed_units),
+            detail: "Inspect via: systemctl --failed --no-pager".into(),
+        }
+    });
+
+    // 3. Zero-0666 device lockdown
+    let present_nodes: Vec<&DeviceNodeInfo> =
+        host.lockdown_nodes.iter().filter(|n| n.exists).collect();
+    let bad_nodes: Vec<String> = present_nodes
+        .iter()
+        .filter(|n| !n.ok)
+        .map(|n| format!("{} ({})", n.path, n.mode_octal))
+        .collect();
+    checks.push(if present_nodes.is_empty() {
+        DoctorCheck {
+            id: "device_lockdown",
+            status: DoctorStatus::Warn,
+            summary: "No tracked virtualization/GPU /dev nodes present".into(),
+            detail: "Checked kvm, vhost-*, vsock, kfd, dri/renderD*".into(),
+        }
+    } else if bad_nodes.is_empty() {
+        DoctorCheck {
+            id: "device_lockdown",
+            status: DoctorStatus::Pass,
+            summary: format!("All {} present /dev nodes locked to 0660", present_nodes.len()),
+            detail: present_nodes
+                .iter()
+                .map(|n| n.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    } else {
+        DoctorCheck {
+            id: "device_lockdown",
+            status: DoctorStatus::Fail,
+            summary: format!("{} /dev node(s) failed 0660 lockdown", bad_nodes.len()),
+            detail: bad_nodes.join(", "),
+        }
+    });
+
+    // 4. Agent credentials isolation (/data/agent-accounts)
+    checks.push(match host.agent_accounts_mode.as_deref() {
+        Some("0700") | Some("700") => DoctorCheck {
+            id: "agent_accounts",
+            status: DoctorStatus::Pass,
+            summary: "/data/agent-accounts locked at 0700".into(),
+            detail: "Masked via --perms 0000 --tmpfs inside sandboxes".into(),
+        },
+        Some(mode) => DoctorCheck {
+            id: "agent_accounts",
+            status: DoctorStatus::Fail,
+            summary: format!("/data/agent-accounts mode is {} (expected 0700)", mode),
+            detail: "Restrict permissions: chmod 0700 /data/agent-accounts".into(),
+        },
+        None => DoctorCheck {
+            id: "agent_accounts",
+            status: DoctorStatus::Warn,
+            summary: "/data/agent-accounts directory not present".into(),
+            detail: "Created automatically during Nomarchy server install".into(),
+        },
+    });
+
+    // 5. Dedicated /data ext4 fast_commit workspace volume
+    let data_disk = host.disks.iter().find(|d| d.mount == "/data");
+    checks.push(match data_disk {
+        Some(d) if d.fstype == "ext4" => DoctorCheck {
+            id: "data_volume",
+            status: DoctorStatus::Pass,
+            summary: format!("/data mounted as ext4 ({:.1}/{:.1} GiB used)", d.used_gib, d.total_gib),
+            detail: format!("{}% full · {} workspace(s)", d.pct, host.workspaces.len()),
+        },
+        Some(d) => DoctorCheck {
+            id: "data_volume",
+            status: DoctorStatus::Warn,
+            summary: format!("/data uses '{}' (ext4 recommended)", d.fstype),
+            detail: format!("{:.1}/{:.1} GiB used ({}%)", d.used_gib, d.total_gib, d.pct),
+        },
+        None => DoctorCheck {
+            id: "data_volume",
+            status: DoctorStatus::Warn,
+            summary: "Dedicated /data mount not detected".into(),
+            detail: "Optional dedicated ext4 fast_commit workspace partition".into(),
+        },
+    });
+
+    // 6. Maintenance mode & pending reboot
+    checks.push(if host.maintenance_state == "normal" && !host.reboot_required {
+        DoctorCheck {
+            id: "maintenance_mode",
+            status: DoctorStatus::Pass,
+            summary: "Maintenance state is normal; no reboot required".into(),
+            detail: format!("roles: {}", if host.roles.is_empty() { "none".into() } else { host.roles.join(",") }),
+        }
+    } else {
+        DoctorCheck {
+            id: "maintenance_mode",
+            status: DoctorStatus::Warn,
+            summary: format!(
+                "maintenance={}, reboot_required={}",
+                host.maintenance_state, host.reboot_required
+            ),
+            detail: "Finish maintenance window or reboot before scheduling long workloads".into(),
+        }
+    });
+
+    // 7. Zero-trust egress gateway socket
+    checks.push(if host.egress_socket_up {
+        DoctorCheck {
+            id: "egress_gateway",
+            status: DoctorStatus::Pass,
+            summary: "Egress gateway UNIX socket active".into(),
+            detail: format!("/run/omarchy-egress/gateway.sock (mode={})", host.egress_mode),
+        }
+    } else {
+        DoctorCheck {
+            id: "egress_gateway",
+            status: DoctorStatus::Warn,
+            summary: "Egress gateway socket inactive".into(),
+            detail: format!(
+                "omarchy-egress-caddy.service socket absent (--net gateway-only unavailable; mode={})",
+                host.egress_mode
+            ),
+        }
+    });
+
+    // 8. Compressed zram swap
+    checks.push(if host.zram_total_mib > 0 {
+        DoctorCheck {
+            id: "zram_swap",
+            status: DoctorStatus::Pass,
+            summary: format!(
+                "zram active ({}/{} MiB used)",
+                host.zram_used_mib, host.zram_total_mib
+            ),
+            detail: format!("{}% zram utilized", host.zram_pct()),
+        }
+    } else {
+        DoctorCheck {
+            id: "zram_swap",
+            status: DoctorStatus::Warn,
+            summary: "zram swap not active".into(),
+            detail: "Expected zram-generator lz4 swap device".into(),
+        }
+    });
+
+    // 9. Memory headroom
+    let mem_pct = host.mem_pct();
+    checks.push(if mem_pct < 90 {
+        DoctorCheck {
+            id: "memory_headroom",
+            status: DoctorStatus::Pass,
+            summary: format!(
+                "Memory headroom OK ({}% used · {} MiB available)",
+                mem_pct, host.mem_avail_mib
+            ),
+            detail: format!("{} vCPUs · load {}", host.cpu_cores, host.load_1),
+        }
+    } else {
+        DoctorCheck {
+            id: "memory_headroom",
+            status: DoctorStatus::Warn,
+            summary: format!(
+                "High memory pressure ({}% used · {} MiB available)",
+                mem_pct, host.mem_avail_mib
+            ),
+            detail: "Reduce parallel worker jobs or reserve size before heavy runs".into(),
+        }
+    });
+
+    // 10. Post-boot lockdown reconciliation unit
+    checks.push(if host.boot_check_ok {
+        DoctorCheck {
+            id: "boot_check",
+            status: DoctorStatus::Pass,
+            summary: "omarchy-update-boot-check clean".into(),
+            detail: "Post-boot state & lockdown check passed".into(),
+        }
+    } else {
+        DoctorCheck {
+            id: "boot_check",
+            status: DoctorStatus::Warn,
+            summary: "omarchy-update-boot-check reported non-ok state".into(),
+            detail: "Inspect journalctl -u omarchy-update-boot-check.service".into(),
+        }
+    });
+
+    let mut pass = 0;
+    let mut warn = 0;
+    let mut fail = 0;
+    for c in &checks {
+        match c.status {
+            DoctorStatus::Pass => pass += 1,
+            DoctorStatus::Warn => warn += 1,
+            DoctorStatus::Fail => fail += 1,
+        }
+    }
+
+    DoctorReport {
+        schema: "nomarchy-doctor/1",
+        ok: fail == 0,
+        hostname: host.hostname.clone(),
+        summary: DoctorSummary { pass, warn, fail },
+        checks,
     }
 }
 

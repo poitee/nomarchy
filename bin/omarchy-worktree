@@ -7,13 +7,20 @@ set -euo pipefail
 WORKSPACES_ROOT="${OMARCHY_WORKSPACES_DIR:-/data/workspaces}"
 
 usage() {
-  cat >&2 <<'EOF'
+  local rc="${1:-2}"
+  local out_fd=2
+  (( rc == 0 )) && out_fd=1
+  cat >&"$out_fd" <<'EOF'
 Usage:
   omarchy-worktree create <repo> <name> [ref]
   omarchy-worktree remove <repo> <name>
   omarchy-worktree list <repo>
+  omarchy-worktree --help
+
+Creates isolated per-task Git worktrees under /data/workspaces (ext4 fast_commit)
+with per-worktree fsmonitor and untrackedCache enabled.
 EOF
-  exit 2
+  exit "$rc"
 }
 
 validate_name() {
@@ -24,7 +31,13 @@ validate_name() {
   fi
 }
 
-(( $# >= 2 )) || usage
+case "${1:-}" in
+  -h|--help)
+    usage 0
+    ;;
+esac
+
+(( $# >= 2 )) || usage 2
 cmd="$1"
 repo="$2"
 git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || { echo "E_WORKTREE_NOT_GIT_REPO: $repo" >&2; exit 2; }

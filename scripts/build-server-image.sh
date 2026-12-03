@@ -121,6 +121,7 @@ pacstrap -c -P "$MNT" "${PKGS[@]}"
 
 echo "=== [4/7] Installing Nomarchy Server files & configuration ==="
 mkdir -p "$MNT/usr/share/omarchy/bin" \
+  "$MNT/usr/share/doc/nomarchy" \
   "$MNT/usr/share/omarchy/lib/server" \
   "$MNT/usr/share/omarchy/install/server/roles" \
   "$MNT/usr/share/omarchy/default" \
@@ -202,6 +203,9 @@ install -m 0644 "$REPO/initcpio/install/omarchy-server-slim" "$MNT/usr/lib/initc
 
 cp -a "$REPO/install/"* "$MNT/usr/share/omarchy/install/"
 install -m 0644 "$REPO/UPSTREAM.json" "$MNT/usr/share/omarchy/UPSTREAM.json"
+install -m 0644 "$REPO/skills.md" "$MNT/usr/share/omarchy/skills.md"
+install -m 0644 "$REPO/skills.md" "$MNT/usr/share/doc/nomarchy/skills.md"
+install -m 0644 "$REPO/AGENTS.md" "$MNT/usr/share/doc/nomarchy/AGENTS.md"
 install -m 0755 "$REPO/scripts/sync-upstream-omarchy.py" "$MNT/usr/share/omarchy/scripts/sync-upstream-omarchy.py"
 install -m 0644 "$REPO/default/sysusers.d/omarchy-server.conf" "$MNT/etc/sysusers.d/omarchy-server.conf"
 install -m 0644 "$REPO/default/tmpfiles.d/omarchy-server.conf" "$MNT/etc/tmpfiles.d/omarchy-server.conf"

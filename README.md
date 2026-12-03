@@ -9,9 +9,19 @@
 
 Independent, unofficial headless Arch Linux server OS (`edition: server`) tuned for private local inference and isolated multi-agent development workspaces.
 
-[ISO Install Walkthrough](docs/INSTALL-ISO.md) · [Management TUI](docs/TUI.md) · [Features](docs/FEATURES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Upstream Sync](docs/UPSTREAM-SYNC.md) · [Attributions](docs/ATTRIBUTIONS.md) · [RFC Specification](docs/RFC-omarchy-server-ai.md)
+[Architecture](docs/ARCHITECTURE.md) · [Agent Skill (`skills.md`)](skills.md) · [ISO Install Walkthrough](docs/INSTALL-ISO.md) · [Management TUI](docs/TUI.md) · [Features](docs/FEATURES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Upstream Sync](docs/UPSTREAM-SYNC.md) · [Attributions](docs/ATTRIBUTIONS.md) · [RFC](docs/RFC-omarchy-server-ai.md)
 
-![Live Nomarchy Server session showing status banner, storage, zram, device lockdown, and sandbox isolation](assets/terminal-live.png)
+![Live Nomarchy Server session showing status banner, storage, zram, device lockdown, sandbox isolation, and doctor audit](assets/terminal-live.png)
+
+## Quick Start — Choose Your Path
+
+| Goal | Fastest Path | Reference |
+|---|---|---|
+| **Install on bare metal or a VM (ISO)** | Boot `nomarchy-server-*-x86_64.iso` and run `nomarchy-install` | [ISO Install Walkthrough](docs/INSTALL-ISO.md) |
+| **Boot a Proxmox / Cloud-Init VM** | Import `nomarchy-server-*-x86_64.qcow2` with Cloud-Init SSH keys | [Proxmox & QEMU Guide](#4-boot-in-qemukvm-or-proxmox-ve) |
+| **Operate or monitor a running host** | Run `nomarchy` (TUI), `nomarchy --perf` (graphs), or `nomarchy doctor` | [Management TUI](docs/TUI.md) |
+| **Use from AI agents or CI scripts** | Run `nomarchy skill`, `nomarchy doctor --json`, `nomarchy worktree`, `nomarchy sandbox` | [skills.md](skills.md) · [AGENTS.md](AGENTS.md) |
+| **Understand storage, slices & security** | Review the host topology and sandbox egress diagrams | [Architecture Overview](docs/ARCHITECTURE.md) |
 
 ## Benchmarks at a Glance
 
@@ -59,10 +69,17 @@ Run `nomarchy` over SSH or a serial console (`nomarchy --ascii`) for a `< 1 MiB`
 [![Nomarchy Management TUI Live Performance Graphs](assets/tui-02-perf-graphs.png)](docs/TUI.md)
 
 ```bash
+# Interactive terminal dashboard (requires a TTY)
 nomarchy              # Open interactive menu
 nomarchy --perf       # Jump straight to Live Performance Graphs
 nomarchy --read-only  # Safe inspection mode (blocks mutating actions)
 nomarchy --ascii      # ASCII + ANSI-16 mode for serial consoles (qm terminal / ttyS0)
+
+# Non-interactive CLI & AI agent commands (zero TTY required)
+nomarchy doctor --json # Health/lockdown audit (schema: nomarchy-doctor/1, exit 0/1)
+nomarchy status --json # Full host telemetry snapshot (schema: nomarchy-host/1)
+nomarchy actions --json# Machine-readable catalog of all 79 actions
+nomarchy skill         # Print embedded skills.md architecture & safety handbook
 ```
 
 See [docs/TUI.md](docs/TUI.md) for all 5 screenshots, CLI flags, keyboard shortcuts, themes, and the full 9-category menu reference.
@@ -152,11 +169,14 @@ Then connect via SSH (`ssh -p 2222 owner@127.0.0.1`).
 Inside the running guest:
 
 ```bash
-# 0. Open the interactive server management TUI (or jump directly to live graphs)
+# 0. Interactive TUI (for humans) or non-interactive health/JSON probes (for scripts & agents)
 nomarchy
-nomarchy --perf
+nomarchy doctor
+nomarchy doctor --json
+nomarchy status --json
+nomarchy skill | head -n 40
 
-# 1. Verify edition, status banner, and JSON health schema
+# 1. Verify compatibility edition marker, status banner, and JSON health schema
 omarchy-edition --json
 omarchy-server-status --banner
 omarchy-server-status --json
@@ -169,14 +189,13 @@ systemctl --failed
 sudo /usr/share/omarchy/lib/server/omarchy-server-calc-limits --roles server-base,agent-worker --apply
 sudo systemctl daemon-reload
 
-# 4. Manage fast per-agent Git worktrees under /data/workspaces
-omarchy-worktree create /data/workspaces/myrepo agent-task-1 HEAD
-omarchy-worktree list /data/workspaces/myrepo
-omarchy-worktree remove /data/workspaces/myrepo agent-task-1
+# 4. Manage fast per-agent Git worktrees under /data/workspaces (unified alias for omarchy-worktree)
+nomarchy worktree create /data/workspaces/myrepo agent-task-1 HEAD
+nomarchy worktree list /data/workspaces/myrepo
+nomarchy worktree remove /data/workspaces/myrepo agent-task-1
 
-# 5. Run isolated sandboxed agent commands (--net none or --net gateway-only)
-/usr/share/omarchy/lib/server/omarchy-sandbox-run \
-  --net none --workspace /data/workspaces/agent-task-1 -- cargo test
+# 5. Run isolated sandboxed agent commands (--net none or --net gateway-only; alias for omarchy-sandbox-run)
+nomarchy sandbox --net none --workspace /data/workspaces/agent-task-1 -- cargo test
 ```
 
 ---
@@ -209,8 +228,9 @@ sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-
 
 | Path | Contents |
 |---|---|
+| [skills.md](skills.md) · [AGENTS.md](AGENTS.md) | Embedded agent architecture/operations handbook and repository contributor guide |
 | [bin/](bin/) | CLI tools (`nomarchy` launcher, `omarchy-edition*`, `omarchy-server-status`, `omarchy-worktree`, `omarchy-dev-check-server-packages`) |
-| [tui/](tui/) | Rust + Ratatui on-server management TUI (`nomarchy` — live perf graphs, `fzf` packages, `mise` dev-env, `0xSero` Local AI, agents, lockdown, themes) |
+| [tui/](tui/) | Rust + Ratatui on-server management TUI & CLI (`nomarchy` — live perf graphs, `status`/`doctor`/`actions`/`skill`/`worktree`/`sandbox`, `fzf` packages, `mise`, Local AI, lockdown, themes) |
 | [boot/sync-device-lockdown](boot/sync-device-lockdown) | Device node lockdown generator & live/initramfs validator |
 | [initcpio/](initcpio/) | `mkinitcpio` hooks (`omarchy-device-lockdown`, `omarchy-server-slim`) |
 | [install/](install/) | Base/dropped manifests and role overlays (`agent-worker`, `inference`, `recovery-nbde`) |
@@ -218,10 +238,10 @@ sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-
 | [default/](default/) | Systemd units/slices, `zram-generator.conf`, headless kernel/udev/SSH/PAM/Git configs, Caddyfiles |
 | [etc/profile.d/](etc/profile.d/) | Interactive SSH/serial TTY greeting hook |
 | [iso/nomarchy-install](iso/nomarchy-install) | Live-ISO automated disk partitioner & headless Nomarchy installer |
-| [scripts/](scripts/) | Image builder ([build-server-image.sh](scripts/build-server-image.sh)), ISO builder ([build-server-iso.sh](scripts/build-server-iso.sh)), and Arch repo CI bootstrap ([ci-bootstrap-omarchy-repo.sh](scripts/ci-bootstrap-omarchy-repo.sh)) |
+| [scripts/](scripts/) | Image builder ([build-server-image.sh](scripts/build-server-image.sh)), ISO builder ([build-server-iso.sh](scripts/build-server-iso.sh)), host sync ([sync-host.sh](scripts/sync-host.sh)), and Arch repo CI bootstrap ([ci-bootstrap-omarchy-repo.sh](scripts/ci-bootstrap-omarchy-repo.sh)) |
 | [packaging/](packaging/) | Arch Linux `nomarchy-server` `PKGBUILD` & `.install` hook (`backup=()` safe in-place server upgrades) |
 | [.github/workflows/](.github/workflows/) | [ci.yml](.github/workflows/ci.yml), [release-images.yml](.github/workflows/release-images.yml), and [upstream-sync.yml](.github/workflows/upstream-sync.yml) |
-| [docs/](docs/) | [INSTALL-ISO.md](docs/INSTALL-ISO.md), [TUI.md](docs/TUI.md), [FEATURES.md](docs/FEATURES.md), [BENCHMARKS.md](docs/BENCHMARKS.md), [UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md), [ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md), [RFC-omarchy-server-ai.md](docs/RFC-omarchy-server-ai.md) |
+| [docs/](docs/) | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [INSTALL-ISO.md](docs/INSTALL-ISO.md), [TUI.md](docs/TUI.md), [FEATURES.md](docs/FEATURES.md), [BENCHMARKS.md](docs/BENCHMARKS.md), [UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md), [ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md), [RFC-omarchy-server-ai.md](docs/RFC-omarchy-server-ai.md) |
 
 ## Attributions Summary
 

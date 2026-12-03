@@ -165,6 +165,8 @@ for dir in bin boot default etc initcpio install lib; do
   cp -a "$REPO/$dir" "$SHARE_DST/$dir"
 done
 install -m 0644 "$REPO/UPSTREAM.json" "$SHARE_DST/UPSTREAM.json"
+install -m 0644 "$REPO/skills.md" "$SHARE_DST/skills.md"
+install -m 0644 "$REPO/AGENTS.md" "$SHARE_DST/AGENTS.md"
 install -m 0755 "$REPO/scripts/sync-upstream-omarchy.py" "$SHARE_DST/scripts/sync-upstream-omarchy.py"
 find "$SHARE_DST" -type d -name '__pycache__' -prune -exec rm -rf {} +
 
