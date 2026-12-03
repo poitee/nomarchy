@@ -1315,7 +1315,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             let spec = CommandSpec::captured(
                 "Re-sync Device Lockdown Rules",
                 tool,
-                vec![s("--require-vendor")],
+                vec![s("--require-vendor"), s("--apply-live")],
             )
             .with_sudo()
             .with_mutating();
@@ -1323,7 +1323,8 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 title: "Re-sync Zero-0666 Device Lockdown".into(),
                 body: vec![
                     "Regenerates shadowed /etc/udev/rules.d/50-udev-default.rules and".into(),
-                    "/etc/tmpfiles.d/static-nodes-permissions.conf with 0660 permissions.".into(),
+                    "/etc/tmpfiles.d/static-nodes-permissions.conf with 0660 permissions,".into(),
+                    "then reloads udev/tmpfiles and audits live /dev/* nodes.".into(),
                 ],
                 spec,
             }

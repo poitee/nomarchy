@@ -146,12 +146,16 @@ done
 
 if (( DRY_RUN == 1 )); then
   echo "[dry-run] Run systemd-sysusers and systemctl daemon-reload (if systemd active)"
+  echo "[dry-run] Run /usr/lib/omarchy/server/sync-device-lockdown --require-vendor --apply-live (if vendor rules exist)"
 else
   if command -v systemd-sysusers >/dev/null 2>&1; then
     systemd-sysusers >/dev/null 2>&1 || true
   fi
   if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
+  fi
+  if [[ -f /usr/lib/udev/rules.d/50-udev-default.rules && -f /usr/lib/tmpfiles.d/static-nodes-permissions.conf ]]; then
+    /usr/lib/omarchy/server/sync-device-lockdown --require-vendor --apply-live
   fi
   echo "Synced Nomarchy binaries, skills.md, and systemd descriptions onto $(uname -n)."
 fi

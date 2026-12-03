@@ -84,6 +84,7 @@ ALLOWLIST_OTHER_UDEV_RULES = {
     ("73-seat-late.rules", (("ENV{ID_SEAT}", "==", ""), ("IMPORT{parent}", "=", "ID_SEAT"))),
     ("99-systemd.rules", (("ENV{ID_SMARTCARD_READER}", "==", "?*"), ("TAG", "+=", "systemd"), ("ENV{SYSTEMD_WANTS}", "+=", "smartcard.target"), ("ENV{SYSTEMD_USER_WANTS}", "+=", "smartcard.target"))),
     ("99-systemd.rules", (("ENV{SYSTEMD_MACHINE_TAG}", "==", "?*"), ("TAG", "+=", "systemd"), ("ENV{SYSTEMD_WANTS}", "+=", "systemd-machine-tag@$env{SYSTEMD_MACHINE_TAG}.service"))),
+    ("90-iwpmd.rules", (("TAG", "+=", "systemd"), ("ENV{ID_RDMA_IWARP}", "==", "1"), ("ENV{SYSTEMD_WANTS}", "+=", "iwpmd.service"))),
 }
 PROTECTED_SYMLINK_RELS = ("kvm", "vsock", "vhost-vsock", "vhost-net", "kfd", "dri/renderD", "accel/accel", "char/", "block/", "dri/by-")
 ALLOWLIST_50_STATIC_RULES = {
@@ -2079,6 +2080,38 @@ def atomic_write(dst: pathlib.Path, content: str) -> None:
         except FileNotFoundError:
             pass
 
+def apply_live_lockdown(root: pathlib.Path) -> None:
+    if os.path.normpath(str(root)) != "/":
+        fail("--apply-live requires --root /")
+    if pathlib.Path("/run/udev/control").exists():
+        for cmd in (
+            ["udevadm", "control", "--reload"],
+            [
+                "udevadm",
+                "trigger",
+                "--action=change",
+                "--subsystem-match=drm",
+                "--subsystem-match=kfd",
+                "--subsystem-match=accel",
+            ],
+            ["udevadm", "settle", "--timeout=10"],
+        ):
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode != 0:
+                fail(f"{' '.join(cmd)} failed: {res.stdout} {res.stderr}".strip())
+    tmpf_res = subprocess.run(
+        [
+            "systemd-tmpfiles",
+            "--prefix=/dev",
+            "--create",
+            "/etc/tmpfiles.d/static-nodes-permissions.conf",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if tmpf_res.returncode != 0:
+        fail(f"systemd-tmpfiles --prefix=/dev --create failed: {tmpf_res.stdout} {tmpf_res.stderr}".strip())
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="/")
@@ -2086,8 +2119,11 @@ def main() -> None:
     ap.add_argument("--validate-only", action="store_true")
     ap.add_argument("--require-tmpfiles", action="store_true")
     ap.add_argument("--audit-live-nodes", action="store_true")
+    ap.add_argument("--apply-live", action="store_true")
     args = ap.parse_args()
     root = pathlib.Path(args.root)
+    if args.apply_live and not args.validate_only and os.path.normpath(str(root)) != "/":
+        fail("--apply-live requires --root /")
     validate_initcpio_overrides(root)
     validate_credstore(root)
 
@@ -2141,11 +2177,14 @@ def main() -> None:
     validate_other_udev_rules(root)
     validate_tmpfiles(t_txt)
     validate_other_tmpfiles(root)
-    if args.audit_live_nodes:
+    if args.audit_live_nodes and not args.apply_live:
         audit_live_nodes(root)
 
     atomic_write(d_udev50, u_txt)
     atomic_write(d_tmpf, t_txt)
+    if args.apply_live:
+        apply_live_lockdown(root)
+        audit_live_nodes(root)
 
 if __name__ == "__main__":
     main()
