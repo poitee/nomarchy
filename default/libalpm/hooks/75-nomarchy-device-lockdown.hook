@@ -1,0 +1,13 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/udev/rules.d/50-udev-default.rules
+Target = usr/lib/tmpfiles.d/static-nodes-permissions.conf
+
+[Action]
+Description = Re-sync 0660 device lockdown rules after systemd udev/tmpfiles updates...
+When = PostTransaction
+Depends = bash
+Depends = python
+Exec = /usr/bin/bash -c 'if [[ -d /run/systemd/system ]]; then /usr/lib/omarchy/server/sync-device-lockdown --require-vendor --apply-live; else /usr/lib/omarchy/server/sync-device-lockdown --require-vendor; fi'

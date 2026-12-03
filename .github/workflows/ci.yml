@@ -122,20 +122,20 @@ jobs:
           PY
 
   arch-package-and-caddy:
-    name: Arch package resolution & Caddyfile adapt
+    name: Arch package resolution, build/install & Caddyfile adapt
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Verify live pacman resolution and Caddy v2.11 configs in Arch Linux
+      - name: Verify live pacman resolution, PKGBUILD build/install, and Caddy v2.11 configs in Arch Linux
         run: |
           docker run --rm -v "${PWD}:/work:ro" archlinux:latest bash -euo pipefail -c '
             /work/scripts/ci-bootstrap-omarchy-repo.sh
-            pacman -S --noconfirm --needed python caddy
+            pacman -Syu --noconfirm --needed base-devel rust python caddy nftables bubblewrap git jq socat
             /work/bin/omarchy-dev-check-server-packages --repo /work --base /work/install/omarchy-base.packages
             export OMARCHY_EGRESS_REMOTE_AI_URL="http://127.0.0.1:18400"
             export OMARCHY_EGRESS_REMOTE_WORKER_TOKEN="ci-validation-placeholder"
@@ -144,8 +144,25 @@ jobs:
               echo "CADDY_OK ${cfg}"
             done
             useradd -m builder
-            mkdir -p /tmp/pkgcheck && cp /work/packaging/nomarchy-server/PKGBUILD /work/packaging/nomarchy-server/nomarchy-server.install /tmp/pkgcheck/
-            chown -R builder:builder /tmp/pkgcheck
+            mkdir -p /tmp/pkgcheck /tmp/cargo-ci
+            cp /work/packaging/nomarchy-server/PKGBUILD /work/packaging/nomarchy-server/nomarchy-server.install /tmp/pkgcheck/
+            chown -R builder:builder /tmp/pkgcheck /tmp/cargo-ci
             su - builder -c "cd /tmp/pkgcheck && makepkg --printsrcinfo >/dev/null"
             echo "PKGBUILD_SRCINFO_OK"
+            su - builder -c "cd /tmp/pkgcheck && NOMARCHY_SRC_DIR=/work CARGO_HOME=/tmp/cargo-ci makepkg --nodeps --noconfirm"
+            pacman -U --noconfirm /tmp/pkgcheck/nomarchy-server-*.pkg.tar.zst
+            /usr/bin/nomarchy --version
+            /usr/bin/nomarchy doctor --json --demo >/dev/null
+            /usr/share/omarchy/lib/server/omarchy-sandbox-run --help >/dev/null
+            /usr/lib/omarchy/server/sync-device-lockdown --validate-only --require-tmpfiles
+            for p in \
+              /usr/share/doc/nomarchy/skills.md \
+              /usr/share/licenses/nomarchy-server/LICENSE \
+              /etc/omarchy-nftables.conf \
+              /etc/systemd/system/nftables.service.d/10-nomarchy.conf \
+              /usr/share/libalpm/hooks/75-nomarchy-device-lockdown.hook \
+              /usr/share/omarchy/default/server/Caddyfile.serve; do
+              test -f "$p" || { echo "MISSING_INSTALLED_FILE: $p" >&2; exit 1; }
+            done
+            echo "PKGBUILD_INSTALL_OK"
           '

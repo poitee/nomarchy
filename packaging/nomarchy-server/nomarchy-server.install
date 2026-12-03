@@ -6,7 +6,11 @@ _reconcile_nomarchy() {
     systemd-tmpfiles --create /etc/tmpfiles.d/omarchy-server.conf >/dev/null 2>&1 || true
   fi
   if [[ -x /usr/lib/omarchy/server/sync-device-lockdown && -f /usr/lib/udev/rules.d/50-udev-default.rules ]]; then
-    /usr/lib/omarchy/server/sync-device-lockdown --require-vendor >/dev/null 2>&1 || true
+    if [[ -d /run/systemd/system ]]; then
+      /usr/lib/omarchy/server/sync-device-lockdown --require-vendor --apply-live >/dev/null 2>&1 || true
+    else
+      /usr/lib/omarchy/server/sync-device-lockdown --require-vendor >/dev/null 2>&1 || true
+    fi
   fi
   if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
@@ -16,10 +20,12 @@ _reconcile_nomarchy() {
 post_install() {
   _reconcile_nomarchy
   echo ":: nomarchy-server installed. Run 'nomarchy' to open the server management TUI."
+  echo ":: Firewall defaults installed to /etc/omarchy-nftables.conf (via nftables.service.d/10-nomarchy.conf)."
 }
 
 post_upgrade() {
   _reconcile_nomarchy
   echo ":: nomarchy-server upgraded safely (no active SSH sessions or services forcibly restarted)."
-  echo ":: Check for any .pacnew files under /etc before reloading modified configs."
+  echo ":: Firewall defaults now live at /etc/omarchy-nftables.conf (nftables.service.d/10-nomarchy.conf)."
+  echo ":: Check for any .pacnew/.pacsave files under /etc before reloading modified configs."
 }

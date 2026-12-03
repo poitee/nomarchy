@@ -4,9 +4,6 @@ e2fsprogs
 xfsprogs
 linux-omarchy
 linux-firmware
-limine
-limine-mkinitcpio-hook
-limine-snapper-sync
 snapper
 zram-generator
 openssh

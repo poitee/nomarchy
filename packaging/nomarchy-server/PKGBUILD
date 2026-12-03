@@ -1,6 +1,6 @@
 # Maintainer: poitee <lynchdc39987@gmail.com>
 pkgname=nomarchy-server
-pkgver=${NOMARCHY_PKGVER:-0.1.1}
+pkgver=${NOMARCHY_PKGVER:-0.1.2}
 pkgrel=1
 pkgdesc="Independent headless Arch Linux server profile, device lockdown, sandbox launcher, and Ratatui TUI (unofficial; not affiliated with Omarchy)"
 arch=('x86_64')
@@ -35,9 +35,9 @@ optdepends=(
 )
 backup=(
   'etc/gitconfig'
-  'etc/nftables.conf'
   'etc/omarchy-egress/Caddyfile'
   'etc/omarchy-egress/Caddyfile.worker'
+  'etc/omarchy-nftables.conf'
   'etc/security/limits.d/99-omarchy-server.conf'
   'etc/ssh/sshd_config.d/05-omarchy-server-fast.conf'
   'etc/ssh/sshd_config.d/90-omarchy-server.conf'
@@ -90,7 +90,10 @@ package() {
   install -d \
     "$pkgdir/usr/bin" \
     "$pkgdir/usr/share/doc/nomarchy" \
+    "$pkgdir/usr/share/licenses/$pkgname" \
+    "$pkgdir/usr/share/libalpm/hooks" \
     "$pkgdir/usr/share/omarchy/bin" \
+    "$pkgdir/usr/share/omarchy/default/server" \
     "$pkgdir/usr/share/omarchy/lib/server" \
     "$pkgdir/usr/share/omarchy/install/server/roles" \
     "$pkgdir/usr/share/omarchy/scripts" \
@@ -99,6 +102,7 @@ package() {
     "$pkgdir/etc/profile.d" \
     "$pkgdir/etc/omarchy-egress" \
     "$pkgdir/etc/systemd/system" \
+    "$pkgdir/etc/systemd/system/nftables.service.d" \
     "$pkgdir/etc/systemd/journald.conf.d" \
     "$pkgdir/etc/systemd/resolved.conf.d" \
     "$pkgdir/etc/systemd/network" \
@@ -127,15 +131,17 @@ package() {
   done
   install -m 0755 "$srcdir/build/omarchy-sandbox-run" "$pkgdir/usr/share/omarchy/lib/server/omarchy-sandbox-run"
 
-  # Boot lockdown & mkinitcpio hooks
+  # Boot lockdown, mkinitcpio hooks & ALPM post-transaction lockdown hook
   install -m 0755 "$repo/boot/sync-device-lockdown" "$pkgdir/usr/lib/omarchy/server/sync-device-lockdown"
   install -m 0644 "$repo/initcpio/install/omarchy-device-lockdown" "$pkgdir/usr/lib/initcpio/install/omarchy-device-lockdown"
   install -m 0644 "$repo/initcpio/install/omarchy-server-slim" "$pkgdir/usr/lib/initcpio/install/omarchy-server-slim"
+  install -m 0644 "$repo/default/libalpm/hooks/75-nomarchy-device-lockdown.hook" "$pkgdir/usr/share/libalpm/hooks/75-nomarchy-device-lockdown.hook"
 
-  # Package manifests, upstream pin & agent skill documentation
+  # Package manifests, upstream pin, license & agent skill documentation
   cp -a "$repo/install/"* "$pkgdir/usr/share/omarchy/install/"
   install -m 0644 "$repo/UPSTREAM.json" "$pkgdir/usr/share/omarchy/UPSTREAM.json"
   install -m 0755 "$repo/scripts/sync-upstream-omarchy.py" "$pkgdir/usr/share/omarchy/scripts/sync-upstream-omarchy.py"
+  install -m 0644 "$repo/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -m 0644 "$repo/skills.md" "$pkgdir/usr/share/omarchy/skills.md"
   install -m 0644 "$repo/skills.md" "$pkgdir/usr/share/doc/nomarchy/skills.md"
   install -m 0644 "$repo/AGENTS.md" "$pkgdir/usr/share/doc/nomarchy/AGENTS.md"
@@ -150,7 +156,7 @@ package() {
   install -m 0644 "$repo/default/modprobe.d/91-omarchy-server-overlay.conf" "$pkgdir/etc/modprobe.d/91-omarchy-server-overlay.conf"
   install -m 0644 "$repo/default/journald.conf.d/10-omarchy-server.conf" "$pkgdir/etc/systemd/journald.conf.d/10-omarchy-server.conf"
   install -m 0644 "$repo/default/resolved.conf.d/10-omarchy-server.conf" "$pkgdir/etc/systemd/resolved.conf.d/10-omarchy-server.conf"
-  install -m 0644 "$repo/default/nftables/nftables.conf" "$pkgdir/etc/nftables.conf"
+  install -m 0644 "$repo/default/nftables/nftables.conf" "$pkgdir/etc/omarchy-nftables.conf"
   install -m 0644 "$repo/default/sysctl.d/99-omarchy-server.conf" "$pkgdir/etc/sysctl.d/99-omarchy-server.conf"
   install -m 0644 "$repo/default/security/limits.d/99-omarchy-server.conf" "$pkgdir/etc/security/limits.d/99-omarchy-server.conf"
   install -m 0644 "$repo/default/git/gitconfig" "$pkgdir/etc/gitconfig"
@@ -158,10 +164,14 @@ package() {
   install -m 0644 "$repo/default/systemd/zram-generator.conf" "$pkgdir/etc/systemd/zram-generator.conf"
   install -m 0644 "$repo/default/server/Caddyfile.egress" "$pkgdir/etc/omarchy-egress/Caddyfile"
   install -m 0644 "$repo/default/server/Caddyfile.worker" "$pkgdir/etc/omarchy-egress/Caddyfile.worker"
+  install -m 0644 "$repo/default/server/Caddyfile.serve" "$pkgdir/usr/share/omarchy/default/server/Caddyfile.serve"
   install -m 0644 "$repo/default/ssh/05-omarchy-server-fast.conf" "$pkgdir/etc/ssh/sshd_config.d/05-omarchy-server-fast.conf"
   install -m 0644 "$repo/default/ssh/90-omarchy-server.conf" "$pkgdir/etc/ssh/sshd_config.d/90-omarchy-server.conf"
 
   for uf in "$repo/default/systemd/system/"*; do
+    [[ -f $uf ]] || continue
     install -m 0644 "$uf" "$pkgdir/etc/systemd/system/$(basename "$uf")"
   done
+  install -m 0644 "$repo/default/systemd/system/nftables.service.d/10-nomarchy.conf" \
+    "$pkgdir/etc/systemd/system/nftables.service.d/10-nomarchy.conf"
 }

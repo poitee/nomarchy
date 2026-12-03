@@ -57,9 +57,34 @@ jobs:
 
       - name: Lint scripts and check manifest
         run: |
-          bash -n scripts/build-server-image.sh scripts/build-server-iso.sh scripts/ci-bootstrap-omarchy-repo.sh iso/nomarchy-install
-          shellcheck -s bash -S warning scripts/build-server-image.sh scripts/build-server-iso.sh scripts/ci-bootstrap-omarchy-repo.sh iso/nomarchy-install
-          gcc -O2 -Wall -Wextra -Werror lib/server/omarchy-sandbox-run.c -o /tmp/omarchy-sandbox-run
+          sh_files=(
+            bin/nomarchy
+            bin/omarchy-edition
+            bin/omarchy-edition-server
+            bin/omarchy-worktree
+            lib/split-lock-reap
+            lib/server/egress-caddy-run
+            lib/server/omarchy-sandbox-run.sh
+            lib/server/ssh-login-wrapper
+            lib/server/update-boot-check
+            lib/server/verify-pkg-sig
+            etc/profile.d/omarchy-server-greet.sh
+            scripts/build-server-image.sh
+            scripts/build-server-iso.sh
+            scripts/ci-bootstrap-omarchy-repo.sh
+            scripts/sync-host.sh
+            iso/nomarchy-install
+          )
+          bash -n "${sh_files[@]}"
+          shellcheck -s bash -S warning "${sh_files[@]}"
+          ./iso/nomarchy-install --help >/dev/null
+          ./scripts/build-server-iso.sh --help >/dev/null
+          ./bin/omarchy-worktree --help >/dev/null
+          ./scripts/sync-host.sh --dry-run >/dev/null
+          bash -n packaging/nomarchy-server/PKGBUILD packaging/nomarchy-server/nomarchy-server.install
+          gcc -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+            lib/server/omarchy-sandbox-run.c -o /tmp/omarchy-sandbox-run
+          /tmp/omarchy-sandbox-run --help >/dev/null
           rm -f /tmp/omarchy-sandbox-run
           ./bin/omarchy-dev-check-server-packages --base install/omarchy-base.packages --skip-pacman
           cargo test --locked --manifest-path tui/Cargo.toml
