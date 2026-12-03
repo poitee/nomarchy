@@ -56,7 +56,7 @@ On an Arch Linux / Omarchy build host:
 
 ```bash
 sudo pacman -S --needed \
-  arch-install-scripts btrfs-progs e2fsprogs qemu-img mkinitcpio openssl python
+  arch-install-scripts btrfs-progs e2fsprogs qemu-img mkinitcpio openssl python rust
 git clone https://github.com/poitee/nomarchy.git
 cd nomarchy
 ```
@@ -174,7 +174,7 @@ omarchy-worktree remove /data/workspaces/myrepo agent-task-1
 **Local ISO build on Arch Linux:**
 
 ```bash
-sudo pacman -S --needed archiso libisoburn python
+sudo pacman -S --needed archiso libisoburn python rust
 sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-out
 ```
 

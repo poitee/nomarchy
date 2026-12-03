@@ -28,6 +28,7 @@ jobs:
       - name: Check bash syntax and shellcheck
         run: |
           sh_files=(
+            bin/nomarchy
             bin/omarchy-edition
             bin/omarchy-edition-server
             bin/omarchy-worktree

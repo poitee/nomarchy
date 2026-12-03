@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# omarchy:summary=Launch or build/install the Nomarchy Rust/Ratatui server management TUI
+# omarchy:edition=server
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+MANIFEST="$REPO_DIR/tui/Cargo.toml"
+BIN="$REPO_DIR/tui/target/release/nomarchy"
+
+build_tui() {
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "E_NO_CARGO: cargo is required to build $MANIFEST (install rust or use a prebuilt nomarchy image)." >&2
+    exit 1
+  fi
+  cargo_args=(build --release --manifest-path "$MANIFEST")
+  if [[ -f "$REPO_DIR/tui/Cargo.lock" ]]; then
+    cargo_args+=(--locked)
+  fi
+  cargo "${cargo_args[@]}"
+}
+
+if [[ ${1:-} == "--install" ]]; then
+  shift
+  dest="${1:-$HOME/.local/bin/nomarchy}"
+  if [[ ! -x $BIN ]]; then
+    build_tui
+  fi
+  mkdir -p "$(dirname "$dest")"
+  install -m 0755 "$BIN" "$dest"
+  echo "Installed nomarchy to $dest"
+  exit 0
+fi
+
+if [[ ! -x $BIN ]]; then
+  build_tui
+fi
+
+exec "$BIN" "$@"

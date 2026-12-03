@@ -162,6 +162,8 @@ fi
 if [[ -n $TUI_BIN && -x $TUI_BIN ]]; then
   install -m 0755 "$TUI_BIN" "$SHARE_DST/bin/nomarchy"
   install -m 0755 "$TUI_BIN" "$PROFILE_DIR/airootfs/usr/local/bin/nomarchy"
+else
+  rm -f "$SHARE_DST/bin/nomarchy"
 fi
 
 install -m 0755 "$REPO/iso/nomarchy-install" "$PROFILE_DIR/airootfs/usr/local/bin/nomarchy-install"
