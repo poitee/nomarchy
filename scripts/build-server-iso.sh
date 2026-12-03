@@ -144,6 +144,26 @@ for dir in bin boot default etc initcpio install lib; do
   cp -a "$REPO/$dir" "$SHARE_DST/$dir"
 done
 find "$SHARE_DST" -type d -name '__pycache__' -prune -exec rm -rf {} +
+
+# Pre-build and bundle the stripped Rust/Ratatui `nomarchy` management TUI (installed to target disk by nomarchy-install)
+TUI_BIN="${OMARCHY_TUI_BIN:-}"
+if [[ -z $TUI_BIN && -f "$REPO/tui/Cargo.toml" ]]; then
+  if command -v cargo >/dev/null 2>&1; then
+    echo "Building nomarchy Rust TUI for ISO payload..."
+    TUI_TARGET_DIR="${WORK_DIR}/tui-target"
+    cargo_args=(build --release --manifest-path "$REPO/tui/Cargo.toml" --target-dir "$TUI_TARGET_DIR")
+    [[ -f "$REPO/tui/Cargo.lock" ]] && cargo_args+=(--locked)
+    cargo "${cargo_args[@]}"
+    TUI_BIN="$TUI_TARGET_DIR/release/nomarchy"
+  elif [[ -x "$REPO/tui/target/release/nomarchy" ]]; then
+    TUI_BIN="$REPO/tui/target/release/nomarchy"
+  fi
+fi
+if [[ -n $TUI_BIN && -x $TUI_BIN ]]; then
+  install -m 0755 "$TUI_BIN" "$SHARE_DST/bin/nomarchy"
+  install -m 0755 "$TUI_BIN" "$PROFILE_DIR/airootfs/usr/local/bin/nomarchy"
+fi
+
 install -m 0755 "$REPO/iso/nomarchy-install" "$PROFILE_DIR/airootfs/usr/local/bin/nomarchy-install"
 
 cat > "$PROFILE_DIR/airootfs/etc/motd" <<'EOF'

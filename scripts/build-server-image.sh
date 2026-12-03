@@ -92,7 +92,7 @@ ESP_PATH="/boot"
 ENABLE_UKI=yes
 ENABLE_LIMINE_FALLBACK=no
 SET_LIMINE_AS_FALLBACK=no
-KERNEL_CMDLINE[default]+="root=PARTUUID=${PART2_UUID} zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs clocksource=kvm-clock quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog console=tty0 console=ttyS0,115200"
+KERNEL_CMDLINE[default]+="root=PARTUUID=${PART2_UUID} zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs clocksource=kvm-clock overlay.redirect_dir=off overlay.metacopy=off quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog console=tty0 console=ttyS0,115200"
 EOF
 
 echo "=== [2/7] Collecting Server package list ==="
@@ -134,6 +134,7 @@ mkdir -p "$MNT/usr/share/omarchy/bin" \
   "$MNT/etc/security/limits.d" \
   "$MNT/etc/systemd/network" \
   "$MNT/etc/systemd/journald.conf.d" \
+  "$MNT/etc/systemd/resolved.conf.d" \
   "$MNT/etc/omarchy-egress" \
   "$MNT/etc/systemd/system/docker.service.d" \
   "$MNT/etc/ssh/sshd_config.d" \
@@ -156,6 +157,27 @@ ln -sf /usr/share/omarchy/bin/omarchy-edition "$MNT/usr/bin/omarchy-edition"
 ln -sf /usr/share/omarchy/bin/omarchy-edition-server "$MNT/usr/bin/omarchy-edition-server"
 ln -sf /usr/share/omarchy/bin/omarchy-server-status "$MNT/usr/bin/omarchy-server-status"
 ln -sf /usr/share/omarchy/bin/omarchy-worktree "$MNT/usr/bin/omarchy-worktree"
+
+# Build and install the stripped Rust/Ratatui `nomarchy` management TUI (zero guest Rust deps)
+TUI_BIN="${OMARCHY_TUI_BIN:-}"
+if [[ -z $TUI_BIN && -f "$REPO/tui/Cargo.toml" ]]; then
+  if command -v cargo >/dev/null 2>&1; then
+    echo "Building nomarchy Rust TUI..."
+    TUI_TARGET_DIR="$BUILD_DIR/tui-target"
+    cargo_args=(build --release --manifest-path "$REPO/tui/Cargo.toml" --target-dir "$TUI_TARGET_DIR")
+    [[ -f "$REPO/tui/Cargo.lock" ]] && cargo_args+=(--locked)
+    cargo "${cargo_args[@]}"
+    TUI_BIN="$TUI_TARGET_DIR/release/nomarchy"
+  elif [[ -x "$REPO/tui/target/release/nomarchy" ]]; then
+    TUI_BIN="$REPO/tui/target/release/nomarchy"
+  fi
+fi
+if [[ -n $TUI_BIN && -x $TUI_BIN ]]; then
+  install -m 0755 "$TUI_BIN" "$MNT/usr/share/omarchy/bin/nomarchy"
+  ln -sf /usr/share/omarchy/bin/nomarchy "$MNT/usr/bin/nomarchy"
+else
+  echo "WARN: cargo not available and no prebuilt nomarchy TUI binary found; skipping /usr/bin/nomarchy" >&2
+fi
 
 install -m 0755 "$REPO/lib/split-lock-reap" "$MNT/usr/share/omarchy/lib/split-lock-reap"
 for lf in verify-pkg-sig alpm-plan omarchy-server-calc-limits egress-caddy-run ssh-login-wrapper update-boot-check; do
@@ -183,7 +205,10 @@ install -m 0644 "$REPO/default/tmpfiles.d/omarchy-server.conf" "$MNT/etc/tmpfile
 install -m 0644 "$REPO/default/udev/90-omarchy-server-devices.rules" "$MNT/etc/udev/rules.d/90-omarchy-server-devices.rules"
 install -m 0644 "$REPO/default/udev/91-omarchy-server-io.rules" "$MNT/etc/udev/rules.d/91-omarchy-server-io.rules"
 install -m 0644 "$REPO/default/modprobe.d/90-omarchy-server-headless.conf" "$MNT/etc/modprobe.d/90-omarchy-server-headless.conf"
+install -m 0644 "$REPO/default/modprobe.d/91-omarchy-server-overlay.conf" "$MNT/etc/modprobe.d/91-omarchy-server-overlay.conf"
 install -m 0644 "$REPO/default/journald.conf.d/10-omarchy-server.conf" "$MNT/etc/systemd/journald.conf.d/10-omarchy-server.conf"
+install -m 0644 "$REPO/default/resolved.conf.d/10-omarchy-server.conf" "$MNT/etc/systemd/resolved.conf.d/10-omarchy-server.conf"
+install -m 0644 "$REPO/default/nftables/nftables.conf" "$MNT/etc/nftables.conf"
 install -m 0644 "$REPO/default/sysctl.d/99-omarchy-server.conf" "$MNT/etc/sysctl.d/99-omarchy-server.conf"
 install -m 0644 "$REPO/default/security/limits.d/99-omarchy-server.conf" "$MNT/etc/security/limits.d/99-omarchy-server.conf"
 install -m 0644 "$REPO/default/git/gitconfig" "$MNT/etc/gitconfig"
@@ -215,7 +240,7 @@ cat > "$MNT/etc/docker/daemon.json" <<'EOF'
   "userland-proxy": false,
   "log-driver": "local",
   "log-opts": { "max-size": "10m", "max-file": "3" },
-  "exec-opts": ["native.cgroupdriver=cgroupfs"],
+  "exec-opts": ["native.cgroupdriver=systemd"],
   "features": { "containerd-snapshotter": false }
 }
 EOF
@@ -384,11 +409,11 @@ MODULES=(btrfs sd_mod virtio_blk virtio_scsi virtio_pci nvme)
 BINARIES=()
 FILES=()
 HOOKS=(base udev autodetect modconf block filesystems omarchy-device-lockdown omarchy-server-slim)
-COMPRESSION="lz4"
-COMPRESSION_OPTIONS=(-1)
+COMPRESSION="zstd"
+COMPRESSION_OPTIONS=(-3)
 EOF
 
-printf 'root=PARTUUID=%s zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs clocksource=kvm-clock quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog console=tty0 console=ttyS0,115200\n' "$PART2_UUID" > "$MNT/etc/kernel/cmdline"
+printf 'root=PARTUUID=%s zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs clocksource=kvm-clock overlay.redirect_dir=off overlay.metacopy=off quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog console=tty0 console=ttyS0,115200\n' "$PART2_UUID" > "$MNT/etc/kernel/cmdline"
 
 cat > "$MNT/etc/mkinitcpio.d/linux-omarchy.preset" <<EOF
 ALL_kver="/usr/lib/modules/${KVER}/vmlinuz"
@@ -409,11 +434,14 @@ arch-chroot "$MNT" systemctl set-default multi-user.target
 arch-chroot "$MNT" systemctl enable \
   systemd-networkd.service \
   systemd-resolved.service \
+  systemd-timesyncd.service \
+  nftables.service \
   sshd.service \
   qemu-guest-agent.service \
   docker.socket \
   systemd-oomd.service \
   fstrim.timer \
+  btrfs-scrub@-.timer \
   omarchy-egress-caddy.service \
   omarchy-split-lock-reap.service \
   omarchy-update-boot-check.service \

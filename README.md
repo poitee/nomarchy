@@ -37,11 +37,12 @@ All numbers below come from interleaved real-VM A/B runs on the same KVM/OVMF ho
 ## Key Features
 
 - **Zero-GUI Server Profile:** Drops `109` desktop packages (`392` total installed, `0` display servers, `0` Docker in `base`/`agent-worker` roles), verified by [omarchy-dev-check-server-packages](bin/omarchy-dev-check-server-packages).
+- **Single-Binary Rust Management TUI (`nomarchy`):** [tui/](tui/) compiles to a `<1 MiB` stripped Ratatui binary (zero extra server runtime packages) with Omarchy-style menus (`1–9` jump, `/` fuzzy command palette, `g` live CPU/RAM/Disk/Net/GPU sparklines, `t` live Omarchy themes), `fzf` Arch/AUR package browsers, `mise` dev-env & container DB provisioning, `0xSero` Local AI & agent workspace management, device lockdown audits, DNS/timezone/sudo/restic setup, and `--ascii` serial console support.
 - **Zero-`0666` Device Lockdown:** [sync-device-lockdown](boot/sync-device-lockdown) + [omarchy-device-lockdown](initcpio/install/omarchy-device-lockdown) enforce `0660` permissions on `/dev/kvm`, `vhost-*`, `vsock`, DRM render nodes, and Docker sockets across initramfs, udev, and `tmpfiles.d`.
 - **Fast Workspace Sandbox (`bwrap` C Launcher):** [omarchy-sandbox-run.c](lib/server/omarchy-sandbox-run.c) runs `--net none` jobs with `~9–13 ms` overhead while validating `--workspace` bind mounts and shielding `/data/agent-accounts` behind `--perms 0000 --tmpfs`.
 - **Zero-Trust Egress Broker:** [egress-caddy-run](lib/server/egress-caddy-run) + Caddy UNIX-socket configs route `--net gateway-only` workers without exposing host LAN interfaces.
 - **Agentic Storage & Git Engine:** Dedicated `ext4 -O fast_commit` `/data` filesystem (`nodiscard` + `fstrim.timer`), ablation-tuned [gitconfig](default/git/gitconfig) (`workers=0`, `fsmonitor=true`, `untrackedCache=true`, `fsyncMethod=batch`, `index.skipHash=true`), and [omarchy-worktree](bin/omarchy-worktree) for orphan-free per-task worktrees.
-- **Topology-Scaled Cgroups & Direct UKI Boot:** [omarchy-server-calc-limits](lib/server/omarchy-server-calc-limits) sizes systemd slices from guest RAM/cores; [omarchy-server-slim](initcpio/install/omarchy-server-slim) builds a `hwdb`-free `lz4` direct `BOOTX64.EFI` UKI.
+- **Topology-Scaled Cgroups & Direct UKI Boot:** [omarchy-server-calc-limits](lib/server/omarchy-server-calc-limits) sizes systemd slices from guest RAM/cores; [omarchy-server-slim](initcpio/install/omarchy-server-slim) builds a `hwdb`-free `zstd` direct `BOOTX64.EFI` UKI.
 
 See [docs/FEATURES.md](docs/FEATURES.md) for the complete component breakdown.
 
@@ -119,9 +120,10 @@ Then connect via SSH (`ssh -p 2222 owner@127.0.0.1`).
 
 **Proxmox VE recommended VM settings:**
 
-- Machine `q35`, BIOS `ovmf` (`efidisk0` pre-enrolled-keys=0), CPU `host`, `balloon=0`, `numa=1` (add `numa0` socket pinning on dual-socket hosts)
-- SCSI controller `virtio-scsi-single`, `scsi0` `discard=on,iothread=1,ssd=1` (resized as needed, then expanded online inside the guest with `btrfs filesystem resize max /`)
-- Optional dedicated `/data` disk (`scsi1` e.g. `1000G`, `discard=on,iothread=1,ssd=1`) formatted `mkfs.ext4 -F -O fast_commit -L omarchy-data` and mounted `rw,noatime,commit=60,data=ordered`
+- Machine `q35`, BIOS `ovmf` (`efidisk0` pre-enrolled-keys=0), CPU `host`, `balloon=0`, `numa=1` (split sockets/cores to match dual-socket host topology, e.g. 2 sockets × 9 cores on dual-socket E5-2650 v3)
+- SCSI controller `virtio-scsi-single`, `scsi0` `discard=on,iothread=1,ssd=1,aio=io_uring` (resized as needed, then expanded online inside the guest with `btrfs filesystem resize max /`)
+- Optional dedicated `/data` disk (`scsi1` e.g. `1000G`, `discard=on,iothread=1,ssd=1,aio=io_uring`) formatted `mkfs.ext4 -F -O fast_commit -L omarchy-data` and mounted `rw,noatime,commit=60,data=ordered`
+- Optional virtual TPM 2.0 (`tpmstate0`, v2.0) so `tailscaled` can seal its node key in `/dev/tpmrm0`
 - Network `virtio,queues=8`, QEMU guest agent enabled, `serial0=socket`, `vga=serial0`
 
 ### 5. Post-Boot Verification & Everyday Usage
@@ -129,6 +131,10 @@ Then connect via SSH (`ssh -p 2222 owner@127.0.0.1`).
 Inside the running guest:
 
 ```bash
+# 0. Open the interactive server management TUI (or jump directly to live graphs)
+nomarchy
+nomarchy --perf
+
 # 1. Verify edition, status banner, and JSON health schema
 omarchy-edition --json
 omarchy-server-status --banner
@@ -179,6 +185,7 @@ sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-
 | Path | Contents |
 |---|---|
 | [bin/](bin/) | CLI tools (`omarchy-edition*`, `omarchy-server-status`, `omarchy-worktree`, `omarchy-dev-check-server-packages`) |
+| [tui/](tui/) | Rust + Ratatui on-server management TUI (`nomarchy` — live perf graphs, `fzf` packages, `mise` dev-env, `0xSero` Local AI, agents, lockdown, themes) |
 | [boot/sync-device-lockdown](boot/sync-device-lockdown) | Device node lockdown generator & live/initramfs validator |
 | [initcpio/](initcpio/) | `mkinitcpio` hooks (`omarchy-device-lockdown`, `omarchy-server-slim`) |
 | [install/](install/) | Base/dropped manifests and role overlays (`agent-worker`, `inference`, `recovery-nbde`) |

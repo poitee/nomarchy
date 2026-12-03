@@ -62,6 +62,7 @@ jobs:
           gcc -O2 -Wall -Wextra -Werror lib/server/omarchy-sandbox-run.c -o /tmp/omarchy-sandbox-run
           rm -f /tmp/omarchy-sandbox-run
           ./bin/omarchy-dev-check-server-packages --base install/omarchy-base.packages --skip-pacman
+          cargo test --locked --manifest-path tui/Cargo.toml
 
   build-iso:
     name: Build Installer ISO (archiso)
@@ -91,7 +92,7 @@ jobs:
             -v "${RUNNER_TEMP}/iso-work:/iso-work" \
             archlinux:latest bash -euo pipefail -c '
               /work/scripts/ci-bootstrap-omarchy-repo.sh
-              pacman -S --noconfirm --needed archiso libisoburn python
+              pacman -S --noconfirm --needed archiso libisoburn python rust
               /work/scripts/build-server-iso.sh --version "$BUILD_VERSION" --out /out --work /iso-work
               chmod -R a+rX /out
             '
@@ -137,7 +138,7 @@ jobs:
             archlinux:latest bash -euo pipefail -c '
               /work/scripts/ci-bootstrap-omarchy-repo.sh
               pacman -S --noconfirm --needed \
-                arch-install-scripts btrfs-progs e2fsprogs dosfstools qemu-img mkinitcpio openssl python gcc
+                arch-install-scripts btrfs-progs e2fsprogs dosfstools qemu-img mkinitcpio openssl python gcc rust
               OMARCHY_GENERIC_IMAGE=1 \
                 OMARCHY_BUILD_DIR=/build \
                 OMARCHY_VM_HOSTNAME=nomarchy-server \

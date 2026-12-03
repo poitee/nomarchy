@@ -7,6 +7,9 @@ if [[ $- == *i* && -t 0 && -t 1 && -z ${TMUX:-} && -z ${HC_SESSION:-} ]]; then
     if command -v omarchy-server-status >/dev/null 2>&1; then
       omarchy-server-status --banner || true
     fi
+    if command -v nomarchy >/dev/null 2>&1; then
+      printf 'Run \033[1;36mnomarchy\033[0m for the server management TUI (or \033[1;36mnomarchy --perf\033[0m for live graphs).\n'
+    fi
   fi
   unset _om_tty
 fi

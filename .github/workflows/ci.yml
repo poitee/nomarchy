@@ -61,6 +61,14 @@ jobs:
             lib/server/omarchy-sandbox-run.c -o /tmp/nomarchy-bin/omarchy-sandbox-run
           rm -rf /tmp/nomarchy-bin
 
+      - name: Build, lint, and test Rust TUI (nomarchy)
+        run: |
+          cargo test --locked --manifest-path tui/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path tui/Cargo.toml -- -D warnings
+          cargo build --release --locked --manifest-path tui/Cargo.toml
+          ./tui/target/release/nomarchy --version
+          ./tui/target/release/nomarchy --help >/dev/null
+
       - name: Validate package manifest invariants and JSON tool outputs
         run: |
           ./bin/omarchy-dev-check-server-packages --base install/omarchy-base.packages --skip-pacman
