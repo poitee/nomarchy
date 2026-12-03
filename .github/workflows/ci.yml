@@ -39,6 +39,7 @@ jobs:
             lib/server/update-boot-check
             lib/server/verify-pkg-sig
             etc/profile.d/omarchy-server-greet.sh
+            etc/profile.d/omarchy-agent-env.sh
             scripts/build-server-image.sh
             scripts/build-server-iso.sh
             scripts/ci-bootstrap-omarchy-repo.sh
@@ -50,11 +51,13 @@ jobs:
           ./iso/nomarchy-install --help >/dev/null
           ./scripts/build-server-iso.sh --help >/dev/null
           ./bin/omarchy-worktree --help >/dev/null
+          ./bin/omarchy-agent-run --help >/dev/null
           ./scripts/sync-host.sh --dry-run >/dev/null
 
       - name: Check Python syntax and compile sandbox C launcher
         run: |
           python3 -W error -m py_compile \
+            bin/omarchy-agent-run \
             bin/omarchy-dev-check-server-packages \
             bin/omarchy-server-status \
             boot/sync-device-lockdown \
@@ -153,6 +156,8 @@ jobs:
             pacman -U --noconfirm /tmp/pkgcheck/nomarchy-server-*.pkg.tar.zst
             /usr/bin/nomarchy --version
             /usr/bin/nomarchy doctor --json --demo >/dev/null
+            /usr/bin/omarchy-agent-run --help >/dev/null
+            /usr/bin/omarchy-sandbox-run --help >/dev/null
             /usr/share/omarchy/lib/server/omarchy-sandbox-run --help >/dev/null
             /usr/lib/omarchy/server/sync-device-lockdown --validate-only --require-tmpfiles
             for p in \
@@ -160,6 +165,8 @@ jobs:
               /usr/share/licenses/nomarchy-server/LICENSE \
               /etc/omarchy-nftables.conf \
               /etc/systemd/system/nftables.service.d/10-nomarchy.conf \
+              /etc/systemd/system/omarchy-hc@.service \
+              /etc/profile.d/omarchy-agent-env.sh \
               /usr/share/libalpm/hooks/75-nomarchy-device-lockdown.hook \
               /usr/share/omarchy/default/server/Caddyfile.serve; do
               test -f "$p" || { echo "MISSING_INSTALLED_FILE: $p" >&2; exit 1; }

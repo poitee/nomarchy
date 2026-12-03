@@ -115,7 +115,7 @@ package() {
     "$pkgdir/etc/ssh/sshd_config.d"
 
   # Binaries & TUI
-  for bf in omarchy-edition omarchy-edition-server omarchy-dev-check-server-packages omarchy-server-status omarchy-worktree; do
+  for bf in omarchy-edition omarchy-edition-server omarchy-dev-check-server-packages omarchy-server-status omarchy-worktree omarchy-agent-run; do
     install -m 0755 "$repo/bin/$bf" "$pkgdir/usr/share/omarchy/bin/$bf"
     ln -sf "/usr/share/omarchy/bin/$bf" "$pkgdir/usr/bin/$bf"
   done
@@ -130,6 +130,7 @@ package() {
     install -m 0755 "$repo/lib/server/$lf" "$pkgdir/usr/share/omarchy/lib/server/$lf"
   done
   install -m 0755 "$srcdir/build/omarchy-sandbox-run" "$pkgdir/usr/share/omarchy/lib/server/omarchy-sandbox-run"
+  ln -sf /usr/share/omarchy/lib/server/omarchy-sandbox-run "$pkgdir/usr/bin/omarchy-sandbox-run"
 
   # Boot lockdown, mkinitcpio hooks & ALPM post-transaction lockdown hook
   install -m 0755 "$repo/boot/sync-device-lockdown" "$pkgdir/usr/lib/omarchy/server/sync-device-lockdown"
@@ -148,6 +149,7 @@ package() {
 
   # Profile greeting & default system configs (protected via backup=())
   install -m 0644 "$repo/etc/profile.d/omarchy-server-greet.sh" "$pkgdir/etc/profile.d/omarchy-server-greet.sh"
+  install -m 0644 "$repo/etc/profile.d/omarchy-agent-env.sh" "$pkgdir/etc/profile.d/omarchy-agent-env.sh"
   install -m 0644 "$repo/default/sysusers.d/omarchy-server.conf" "$pkgdir/etc/sysusers.d/omarchy-server.conf"
   install -m 0644 "$repo/default/tmpfiles.d/omarchy-server.conf" "$pkgdir/etc/tmpfiles.d/omarchy-server.conf"
   install -m 0644 "$repo/default/udev/90-omarchy-server-devices.rules" "$pkgdir/etc/udev/rules.d/90-omarchy-server-devices.rules"

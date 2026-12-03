@@ -68,7 +68,7 @@ run_step "Ensure target directories under /usr/share/omarchy, /usr/share/doc/nom
     /etc/modprobe.d \
     /etc/profile.d
 
-for bf in omarchy-edition omarchy-edition-server omarchy-dev-check-server-packages omarchy-server-status omarchy-worktree; do
+for bf in omarchy-edition omarchy-edition-server omarchy-dev-check-server-packages omarchy-server-status omarchy-worktree omarchy-agent-run; do
   run_step "Install /usr/share/omarchy/bin/$bf" \
     install -m 0755 "$REPO/bin/$bf" "/usr/share/omarchy/bin/$bf"
   if [[ $bf != "omarchy-dev-check-server-packages" ]]; then
@@ -114,11 +114,13 @@ done
 
 if (( DRY_RUN == 1 )); then
   echo "[dry-run] Compile omarchy-sandbox-run.c -> /usr/share/omarchy/lib/server/omarchy-sandbox-run"
+  echo "[dry-run] Symlink /usr/bin/omarchy-sandbox-run -> /usr/share/omarchy/lib/server/omarchy-sandbox-run"
 else
   BUILD_TMP_DIR="${BUILD_TMP_DIR:-$(mktemp -d /tmp/nomarchy-sync-target.XXXXXX)}"
   gcc -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
     "$REPO/lib/server/omarchy-sandbox-run.c" -o "$BUILD_TMP_DIR/omarchy-sandbox-run"
   install -m 0755 "$BUILD_TMP_DIR/omarchy-sandbox-run" /usr/share/omarchy/lib/server/omarchy-sandbox-run
+  ln -sf /usr/share/omarchy/lib/server/omarchy-sandbox-run /usr/bin/omarchy-sandbox-run
 fi
 
 run_step "Install sync-device-lockdown & initcpio hooks" \
@@ -168,6 +170,8 @@ run_step "Install /etc/modprobe.d/91-omarchy-server-overlay.conf" \
   install -m 0644 "$REPO/default/modprobe.d/91-omarchy-server-overlay.conf" /etc/modprobe.d/91-omarchy-server-overlay.conf
 run_step "Install /etc/profile.d/omarchy-server-greet.sh" \
   install -m 0644 "$REPO/etc/profile.d/omarchy-server-greet.sh" /etc/profile.d/omarchy-server-greet.sh
+run_step "Install /etc/profile.d/omarchy-agent-env.sh" \
+  install -m 0644 "$REPO/etc/profile.d/omarchy-agent-env.sh" /etc/profile.d/omarchy-agent-env.sh
 
 for uf in "$REPO/default/systemd/system/"*; do
   [[ -f $uf ]] || continue

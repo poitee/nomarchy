@@ -8,6 +8,14 @@ export HC_SOCKET="/run/omarchy-hc/herdr-core/default.sock"
 export HERDR_NO_AUTOSTART=1
 export HERDR_PACKAGE_MANAGED=1
 
+for _om_d in "/data/cache/cargo/bin" "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do
+  if [[ -d $_om_d ]] && [[ ":${PATH}:" != *":${_om_d}:"* ]]; then
+    PATH="${_om_d}:${PATH}"
+  fi
+done
+export PATH
+unset _om_d
+
 user_shell="${SHELL:-/bin/bash}"
 [[ -x $user_shell ]] || user_shell="/bin/bash"
 
@@ -17,7 +25,7 @@ if [[ -n ${SSH_ORIGINAL_COMMAND:-} ]]; then
       action="${SSH_ORIGINAL_COMMAND##* }"
       hc_user="${USER:-$(id -un)}"
       [[ $hc_user =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "E_HC_INVALID_USER: invalid username" >&2; exit 1; }
-      exec systemctl "$action" "omarchy-hc-${hc_user}.service"
+      exec systemctl "$action" "omarchy-hc@${hc_user}.service"
       ;;
     "hc update"|"hc update "*)
       echo "E_HC_PACKAGE_MANAGED: manage herdr-core via pacman / omarchy-update" >&2

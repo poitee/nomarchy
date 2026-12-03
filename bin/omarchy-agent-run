@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+# omarchy:summary=One-command isolated coding-agent runner for Nomarchy worktrees + sandboxes
+# omarchy:edition=server
+"""One-command isolated coding-agent runner for Nomarchy worktrees + sandboxes."""
+
+import json
+import os
+import pathlib
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+
+SANDBOX_BIN = "/usr/share/omarchy/lib/server/omarchy-sandbox-run"
+WORKTREE_BIN = "/usr/share/omarchy/bin/omarchy-worktree"
+
+
+def print_help(stream=sys.stdout) -> None:
+    stream.write(
+        "Usage:\n"
+        "  omarchy-agent-run (--repo <git-repo> --task <name> [--ref HEAD] | --workspace <dir>)\n"
+        "    [--net none|gateway-only] [--cache <dir>]... [--ephemeral]\n"
+        "    [--timeout <sec>] [--json] -- <cmd...>\n\n"
+        "Provisions/reuses an ext4 fast_commit Git worktree under /data/workspaces,\n"
+        "executes <cmd...> inside omarchy-sandbox-run (with optional systemd user scope),\n"
+        "collects Git status/commit telemetry, and optionally cleans up (--ephemeral).\n"
+    )
+
+
+def parse_cli(argv):
+    opts = {
+        "repo": None,
+        "task": None,
+        "ref": "HEAD",
+        "workspace": None,
+        "net": "none",
+        "caches": [],
+        "ephemeral": False,
+        "timeout": None,
+        "json": False,
+    }
+    i = 0
+    cmd = None
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            print_help(sys.stdout)
+            sys.exit(0)
+        elif a == "--":
+            cmd = argv[i + 1 :]
+            break
+        elif a == "--repo":
+            i += 1
+            opts["repo"] = argv[i]
+        elif a == "--task":
+            i += 1
+            opts["task"] = argv[i]
+        elif a == "--ref":
+            i += 1
+            opts["ref"] = argv[i]
+        elif a == "--workspace":
+            i += 1
+            opts["workspace"] = argv[i]
+        elif a == "--net":
+            i += 1
+            opts["net"] = argv[i]
+        elif a == "--cache":
+            i += 1
+            opts["caches"].append(argv[i])
+        elif a == "--ephemeral":
+            opts["ephemeral"] = True
+        elif a == "--timeout":
+            i += 1
+            try:
+                timeout_val = float(argv[i])
+            except ValueError:
+                print(f"E_USAGE: invalid --timeout value {argv[i]!r}", file=sys.stderr)
+                sys.exit(2)
+            if timeout_val <= 0:
+                print(f"E_USAGE: --timeout must be > 0 (got {argv[i]!r})", file=sys.stderr)
+                sys.exit(2)
+            opts["timeout"] = timeout_val
+        elif a == "--json":
+            opts["json"] = True
+        else:
+            print(f"E_USAGE: unknown option {a!r}", file=sys.stderr)
+            print_help(sys.stderr)
+            sys.exit(2)
+        i += 1
+
+    if cmd is None or len(cmd) == 0:
+        print("E_USAGE: missing '-- <cmd...>'", file=sys.stderr)
+        print_help(sys.stderr)
+        sys.exit(2)
+    has_repo_task = (opts["repo"] is not None or opts["task"] is not None)
+    if has_repo_task and opts["workspace"] is not None:
+        print("E_USAGE: --repo/--task and --workspace are mutually exclusive", file=sys.stderr)
+        sys.exit(2)
+    if has_repo_task and (opts["repo"] is None or opts["task"] is None):
+        print("E_USAGE: --repo and --task must be given together", file=sys.stderr)
+        sys.exit(2)
+    if not has_repo_task and opts["workspace"] is None:
+        print("E_USAGE: must provide (--repo and --task) or --workspace", file=sys.stderr)
+        sys.exit(2)
+    if opts["net"] not in ("none", "gateway-only"):
+        print(f"E_POLICY_DENIED: invalid --net {opts['net']!r}", file=sys.stderr)
+        sys.exit(2)
+    return opts, cmd
+
+
+def collect_git_summary(ws_path: pathlib.Path, base_ref: str) -> dict:
+    def git_out(args):
+        r = subprocess.run(["git", "-C", str(ws_path)] + args, capture_output=True, text=True)
+        return r.returncode, r.stdout.strip()
+
+    rc_b, branch = git_out(["rev-parse", "--abbrev-ref", "HEAD"])
+    rc_h, head = git_out(["rev-parse", "HEAD"])
+    if rc_b != 0 or rc_h != 0:
+        return {"is_git": False}
+
+    commits_ahead = 0
+    if base_ref:
+        rc_c, cnt = git_out(["rev-list", "--count", f"{base_ref}..HEAD"])
+        if rc_c == 0 and cnt.isdigit():
+            commits_ahead = int(cnt)
+
+    _, status_out = git_out(["status", "--porcelain"])
+    dirty = [ln for ln in status_out.splitlines() if ln.strip()]
+    _, diff_stat = git_out(["diff", "--stat", "HEAD"])
+    return {
+        "is_git": True,
+        "branch": branch,
+        "head": head,
+        "commits_ahead": commits_ahead,
+        "dirty_files": dirty,
+        "diff_stat": diff_stat,
+    }
+
+
+def can_use_user_scope() -> bool:
+    if os.environ.get("OMARCHY_NO_USER_SCOPE") == "1":
+        return False
+    if not os.environ.get("XDG_RUNTIME_DIR") or not shutil.which("systemd-run"):
+        return False
+    return pathlib.Path(f"{os.environ['XDG_RUNTIME_DIR']}/systemd/private").exists()
+
+
+def main() -> int:
+    try:
+        opts, cmd = parse_cli(sys.argv[1:])
+    except IndexError:
+        print("E_USAGE: missing option value", file=sys.stderr)
+        return 2
+
+    ws_root = pathlib.Path(os.environ.get("OMARCHY_WORKSPACES_DIR", "/data/workspaces"))
+    managed_wt = opts["repo"] is not None
+    base_oid = ""
+
+    if managed_wt:
+        ws_path = ws_root / opts["task"]
+        r_oid = subprocess.run(
+            ["git", "-C", opts["repo"], "rev-parse", "--verify", f"{opts['ref']}^{{commit}}"],
+            capture_output=True, text=True,
+        )
+        base_oid = r_oid.stdout.strip() if r_oid.returncode == 0 else opts["ref"]
+        if not ws_path.exists():
+            wt_res = subprocess.run(
+                [WORKTREE_BIN, "create", opts["repo"], opts["task"], opts["ref"]],
+                capture_output=True, text=True,
+            )
+            if wt_res.returncode != 0:
+                if opts["json"]:
+                    print(json.dumps({
+                        "schema": "nomarchy-agent-run/1",
+                        "exit_code": wt_res.returncode,
+                        "error": wt_res.stderr.strip() or wt_res.stdout.strip(),
+                    }))
+                else:
+                    sys.stderr.write(wt_res.stderr)
+                return wt_res.returncode
+    else:
+        ws_path = pathlib.Path(opts["workspace"]).resolve()
+
+    sb_cmd = [
+        SANDBOX_BIN,
+        "--net", opts["net"],
+        "--workspace", str(ws_path),
+        "--chdir", str(ws_path),
+    ]
+    for c in opts["caches"]:
+        sb_cmd.extend(["--cache", c])
+    sb_cmd.append("--")
+    sb_cmd.extend(cmd)
+
+    if can_use_user_scope():
+        run_cmd_args = ["systemd-run", "--user", "--quiet", "--scope", "--"] + sb_cmd
+    else:
+        run_cmd_args = sb_cmd
+
+    t0 = time.perf_counter()
+    timed_out = False
+    stdout_txt = ""
+    stderr_txt = ""
+    exit_code = 1
+
+    try:
+        if opts["json"]:
+            proc = subprocess.Popen(
+                run_cmd_args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+            )
+            try:
+                stdout_txt, stderr_txt = proc.communicate(timeout=opts["timeout"])
+                exit_code = proc.returncode
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                stdout_txt, stderr_txt = proc.communicate()
+                exit_code = 124
+        else:
+            proc = subprocess.Popen(run_cmd_args, start_new_session=True)
+            try:
+                exit_code = proc.wait(timeout=opts["timeout"])
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                exit_code = 124
+
+        duration_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        git_info = collect_git_summary(ws_path, base_oid)
+    finally:
+        if managed_wt and opts["ephemeral"]:
+            subprocess.run([WORKTREE_BIN, "remove", opts["repo"], opts["task"]], capture_output=True)
+
+    if opts["json"]:
+        print(json.dumps({
+            "schema": "nomarchy-agent-run/1",
+            "workspace": str(ws_path),
+            "task": opts["task"],
+            "net_mode": opts["net"],
+            "exit_code": exit_code,
+            "duration_ms": duration_ms,
+            "timed_out": timed_out,
+            "cleaned_up": bool(managed_wt and opts["ephemeral"]),
+            "git": git_info,
+            "stdout": stdout_txt,
+            "stderr": stderr_txt,
+        }, indent=2))
+
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

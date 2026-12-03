@@ -40,7 +40,17 @@ esac
 (( $# >= 2 )) || usage 2
 cmd="$1"
 repo="$2"
-git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || { echo "E_WORKTREE_NOT_GIT_REPO: $repo" >&2; exit 2; }
+
+common_dir=""
+if [[ -d "$repo/.git" ]]; then
+  common_dir="$repo/.git"
+else
+  common_dir=$(git -C "$repo" rev-parse --git-common-dir 2>/dev/null) || {
+    echo "E_WORKTREE_NOT_GIT_REPO: $repo" >&2
+    exit 2
+  }
+  [[ $common_dir == /* ]] || common_dir="$repo/$common_dir"
+fi
 
 case "$cmd" in
   create)
@@ -52,18 +62,38 @@ case "$cmd" in
     wt_dir="$WORKSPACES_ROOT/$name"
     [[ ! -e $wt_dir ]] || { echo "E_WORKTREE_EXISTS: $wt_dir" >&2; exit 1; }
 
-    if git -C "$repo" show-ref --verify --quiet "refs/heads/$name"; then
+    # Ensure worktreeConfig once without spawning git config on every subsequent create
+    if ! grep -qE '^[[:space:]]*worktreeConfig[[:space:]]*=[[:space:]]*true' "$common_dir/config" 2>/dev/null; then
+      git -C "$repo" config extensions.worktreeConfig true
+    fi
+
+    # Only rebuild commit-graph when missing or HEAD/ref OID changed since last prime
+    head_oid=$(git -C "$repo" rev-parse -q --verify "${ref}^{commit}" 2>/dev/null || true)
+    cg_stamp="$common_dir/omarchy-commit-graph.oid"
+    cg_exists=0
+    if [[ -f "$common_dir/objects/info/commit-graph" || -f "$common_dir/objects/info/commit-graphs/commit-graph-chain" ]]; then
+      cg_exists=1
+    fi
+    if (( cg_exists == 0 )) || [[ -z $head_oid ]] || [[ ! -f $cg_stamp ]] || [[ $(<"$cg_stamp") != "$head_oid" ]]; then
+      git -C "$repo" commit-graph write --reachable --changed-paths --split=no-merge >/dev/null 2>&1 || true
+      if [[ -n $head_oid ]]; then
+        printf '%s\n' "$head_oid" > "$cg_stamp" 2>/dev/null || true
+      fi
+    fi
+
+    if [[ -e "$common_dir/refs/heads/$name" ]] || git -C "$repo" show-ref --verify --quiet "refs/heads/$name"; then
       git -C "$repo" worktree add -q "$wt_dir" "$name"
     else
       git -C "$repo" worktree add -q -b "$name" "$wt_dir" "$ref"
     fi
 
-    if [[ $(git -C "$repo" config --bool extensions.worktreeConfig 2>/dev/null || true) != "true" ]]; then
-      git -C "$repo" config extensions.worktreeConfig true
+    # Write per-worktree config directly instead of spawning 2 git-config invocations
+    wt_gitdir="$common_dir/worktrees/$name"
+    if [[ -d $wt_gitdir ]]; then
+      printf '[core]\n\tfsmonitor = true\n\tuntrackedCache = true\n' > "$wt_gitdir/config.worktree"
     fi
-    git -C "$wt_dir" config --worktree core.fsmonitor true
-    git -C "$wt_dir" config --worktree core.untrackedCache true
-    git -C "$repo" commit-graph write --reachable --changed-paths --split=no-merge >/dev/null 2>&1 || true
+
+    # Pre-start fsmonitor daemon + warm untrackedCache without spawning extra daemon on $repo
     git -C "$wt_dir" status --porcelain </dev/null >/dev/null 2>&1
     printf '%s\n' "$wt_dir"
     ;;

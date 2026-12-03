@@ -1,4 +1,4 @@
-# /etc/omarchy-egress/Caddyfile.worker (runnable remote worker variant launched by egress-caddy-run)
+# /etc/omarchy-egress/Caddyfile.worker (runnable remote worker variant launched by egress-caddy-run; streaming-tuned)
 {
 	admin off
 	auto_https off
@@ -22,16 +22,30 @@ http:// {
 		request_header -Authorization
 		request_header -x-api-key
 		reverse_proxy {$OMARCHY_EGRESS_REMOTE_AI_URL} {
+			flush_interval -1
 			header_up Authorization "Bearer {$OMARCHY_EGRESS_REMOTE_WORKER_TOKEN}"
 			header_up Host {upstream_hostport}
+			transport http {
+				keepalive off
+				read_buffer 65536
+				write_buffer 65536
+				compression off
+			}
 		}
 	}
 	handle /v1/* {
 		request_header -Authorization
 		request_header -x-api-key
 		reverse_proxy {$OMARCHY_EGRESS_REMOTE_AI_URL} {
+			flush_interval -1
 			header_up Authorization "Bearer {$OMARCHY_EGRESS_REMOTE_WORKER_TOKEN}"
 			header_up Host {upstream_hostport}
+			transport http {
+				keepalive off
+				read_buffer 65536
+				write_buffer 65536
+				compression off
+			}
 		}
 	}
 	handle {

@@ -470,7 +470,7 @@ mkdir -p "$MNT/usr/share/omarchy/bin" \
   "$MNT/var/log/omarchy" \
   "$MNT/var/log/omarchy-egress"
 
-for bf in omarchy-edition omarchy-edition-server omarchy-dev-check-server-packages omarchy-server-status omarchy-worktree; do
+for bf in omarchy-edition omarchy-edition-server omarchy-dev-check-server-packages omarchy-server-status omarchy-worktree omarchy-agent-run; do
   install -m 0755 "$NOMARCHY_SHARE/bin/$bf" "$MNT/usr/share/omarchy/bin/$bf"
   ln -sf "/usr/share/omarchy/bin/$bf" "$MNT/usr/bin/$bf"
 done
@@ -491,6 +491,7 @@ arch-chroot "$MNT" gcc -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-st
   /var/tmp/omarchy-sandbox-run.c -o /usr/share/omarchy/lib/server/omarchy-sandbox-run
 rm -f "$MNT/var/tmp/omarchy-sandbox-run.c"
 chmod 0755 "$MNT/usr/share/omarchy/lib/server/omarchy-sandbox-run"
+ln -sf /usr/share/omarchy/lib/server/omarchy-sandbox-run "$MNT/usr/bin/omarchy-sandbox-run"
 
 install -m 0755 "$NOMARCHY_SHARE/boot/sync-device-lockdown" "$MNT/usr/lib/omarchy/server/sync-device-lockdown"
 install -m 0644 "$NOMARCHY_SHARE/initcpio/install/omarchy-device-lockdown" "$MNT/usr/lib/initcpio/install/omarchy-device-lockdown"
@@ -546,6 +547,7 @@ fi
 install -m 0644 "$NOMARCHY_SHARE/default/git/gitconfig" "$MNT/etc/gitconfig"
 install -m 0644 "$NOMARCHY_SHARE/default/network/20-wired.network" "$MNT/etc/systemd/network/20-wired.network"
 install -m 0644 "$NOMARCHY_SHARE/etc/profile.d/omarchy-server-greet.sh" "$MNT/etc/profile.d/omarchy-server-greet.sh"
+install -m 0644 "$NOMARCHY_SHARE/etc/profile.d/omarchy-agent-env.sh" "$MNT/etc/profile.d/omarchy-agent-env.sh"
 install -m 0644 "$NOMARCHY_SHARE/default/server/Caddyfile.egress" "$MNT/etc/omarchy-egress/Caddyfile"
 install -m 0644 "$NOMARCHY_SHARE/default/server/Caddyfile.worker" "$MNT/etc/omarchy-egress/Caddyfile.worker"
 if [[ -f "$NOMARCHY_SHARE/default/server/Caddyfile.serve" ]]; then
@@ -643,21 +645,20 @@ Connect via SSH: ssh ${ADMIN_USER}@\4
 EOF
 chmod 0644 "$MNT/etc/issue"
 
-genfstab -U "$MNT" | awk '!/^(\/swap\/|\/dev\/zram)/' | python3 -c '
-import sys
-for ln in sys.stdin:
-    parts = ln.split()
-    if len(parts) >= 6 and parts[1] == "/boot" and parts[2] == "vfat":
-        parts[3] = "rw,nofail,noatime,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,shortname=mixed,utf8,errors=remount-ro"
-        parts[5] = "0"
-        print("\t".join(parts))
-    elif len(parts) >= 6 and parts[1] == "/data" and parts[2] == "ext4":
-        parts[3] = "rw,noatime,commit=60,data=ordered"
-        parts[5] = "0"
-        print("\t".join(parts))
-    else:
-        print(ln.rstrip("\n"))
-' > "$MNT/etc/fstab"
+BOOT_UUID=$(blkid -s UUID -o value "$EFI_PART")
+ROOT_UUID=$(blkid -s UUID -o value "$ROOT_PART")
+DATA_UUID=$(blkid -s UUID -o value "$DATA_PART")
+[[ -n $BOOT_UUID && -n $ROOT_UUID && -n $DATA_UUID ]] || {
+  echo "Failed to read filesystem UUIDs on $DISK" >&2
+  exit 1
+}
+cat > "$MNT/etc/fstab" <<EOF
+UUID=${ROOT_UUID}	/	btrfs	rw,noatime,compress=zstd:1,ssd,discard=async,space_cache=v2,commit=60,subvol=@	0 0
+UUID=${ROOT_UUID}	/home	btrfs	rw,noatime,ssd,discard=async,space_cache=v2,commit=60,subvol=@home	0 0
+UUID=${ROOT_UUID}	/var/lib/omarchy/state	btrfs	rw,noatime,compress=zstd:1,ssd,discard=async,space_cache=v2,commit=60,subvol=@omarchy-state	0 0
+UUID=${DATA_UUID}	/data	ext4	rw,noatime,commit=60,data=ordered	0 0
+UUID=${BOOT_UUID}	/boot	vfat	rw,nofail,noatime,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,shortname=mixed,utf8,errors=remount-ro	0 0
+EOF
 
 echo "=== [4/6] Configuring users, /data hierarchy, and slice limits ==="
 systemd-sysusers --root="$MNT"
@@ -670,13 +671,15 @@ echo "LANG=en_US.UTF-8" > /etc/locale.conf
 echo "KEYMAP=us" > /etc/vconsole.conf
 
 if ! id "$ADMIN_USER" >/dev/null 2>&1; then
-  useradd -m -u 1000 -s /bin/bash -G wheel,omarchy-ai-ops,omarchy-agent-acct "$ADMIN_USER"
+  useradd -m -u 1000 -s /bin/bash -G wheel,omarchy-ai-ops,omarchy-agent-acct,omarchy-egress "$ADMIN_USER"
 fi
-mkdir -p /data/{models,local-ai,docker,containerd,agent-accounts,workspaces,cache}
+mkdir -p /data/{models,local-ai,docker,containerd,agent-accounts,workspaces} /data/cache/{cargo,uv,npm,go,pip}
 chown "${ADMIN_USER}:omarchy-agent-acct" /data/agent-accounts
 chmod 0700 /data/agent-accounts
 chown "${ADMIN_USER}:${ADMIN_USER}" /data/workspaces
 chmod 0755 /data/workspaces
+chown -R "${ADMIN_USER}:omarchy-ai-ops" /data/cache
+chmod 2775 /data/cache /data/cache/{cargo,uv,npm,go,pip}
 mkdir -p "/home/${ADMIN_USER}/.local/state/omarchy/agents" "/home/${ADMIN_USER}/.ssh"
 chattr +C "/home/${ADMIN_USER}"
 ln -sfn /data/agent-accounts "/home/${ADMIN_USER}/.local/state/omarchy/agents/accounts"
@@ -687,12 +690,13 @@ CHROOT_USERS
 
 pw_is_set=0
 if [[ $GENERIC_MODE -eq 1 ]]; then
-  arch-chroot "$MNT" passwd -l "$ADMIN_USER" >/dev/null
+  # '*' disables password login without locking the shadow account (which blocks OpenSSH pubkey auth)
+  arch-chroot "$MNT" usermod -p '*' "$ADMIN_USER"
   : > "$MNT/home/${ADMIN_USER}/.ssh/authorized_keys"
   rm -f "$MNT/etc/ssh/ssh_host_"*
-  cloud_groups="[wheel, kvm, render, omarchy-ai-ops, omarchy-agent-acct]"
+  cloud_groups="[wheel, kvm, render, omarchy-ai-ops, omarchy-agent-acct, omarchy-egress]"
   if [[ ",${LIMIT_ROLES}," == *",inference,"* ]]; then
-    cloud_groups="[wheel, kvm, render, docker, omarchy-ai-ops, omarchy-agent-acct]"
+    cloud_groups="[wheel, kvm, render, docker, omarchy-ai-ops, omarchy-agent-acct, omarchy-egress]"
   fi
   mkdir -p "$MNT/etc/cloud/cloud.cfg.d"
   cat > "$MNT/etc/cloud/cloud.cfg.d/90-nomarchy.cfg" <<EOF
@@ -702,7 +706,7 @@ ssh_pwauth: false
 system_info:
   default_user:
     name: ${ADMIN_USER}
-    lock_passwd: true
+    lock_passwd: false
     gecos: Nomarchy Server Owner
     groups: ${cloud_groups}
     sudo: ["ALL=(ALL) NOPASSWD:ALL"]
@@ -714,7 +718,7 @@ else
     printf '%s:%s\n' "$ADMIN_USER" "$pw_hash" | chpasswd --root "$MNT" -e
     pw_is_set=1
   else
-    arch-chroot "$MNT" passwd -l "$ADMIN_USER" >/dev/null
+    arch-chroot "$MNT" usermod -p '*' "$ADMIN_USER"
   fi
   {
     [[ -n $SSH_KEY_FILE ]] && cat "$SSH_KEY_FILE"
@@ -754,8 +758,12 @@ KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n
 [[ -n $KVER ]] || { echo "Missing kernel under /usr/lib/modules" >&2; exit 1; }
 [[ -f "$MNT/usr/lib/modules/${KVER}/vmlinuz" ]] || { echo "Missing vmlinuz under /usr/lib/modules/${KVER}" >&2; exit 1; }
 
-cat > "$MNT/etc/mkinitcpio.conf.d/99-omarchy-server.conf" <<'EOF'
-MODULES=(btrfs sd_mod virtio_blk virtio_scsi virtio_pci nvme)
+init_mods="btrfs sd_mod virtio_blk virtio_scsi virtio_pci nvme"
+if [[ $GENERIC_MODE -eq 1 ]]; then
+  init_mods="${init_mods} sr_mod isofs"
+fi
+cat > "$MNT/etc/mkinitcpio.conf.d/99-omarchy-server.conf" <<EOF
+MODULES=(${init_mods})
 BINARIES=()
 FILES=()
 HOOKS=(base udev autodetect modconf block filesystems omarchy-device-lockdown omarchy-server-slim)
@@ -813,6 +821,9 @@ enable_units=(
 )
 if [[ ",${LIMIT_ROLES}," == *",inference,"* ]]; then
   enable_units+=(docker.socket)
+fi
+if [[ -x "$MNT/usr/bin/hc" ]]; then
+  enable_units+=("omarchy-hc@${ADMIN_USER}.service")
 fi
 if [[ $GENERIC_MODE -eq 1 ]]; then
   enable_units+=(

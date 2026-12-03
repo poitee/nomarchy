@@ -1,4 +1,4 @@
-# /etc/omarchy-egress/Caddyfile (local inference + router mode)
+# /etc/omarchy-egress/Caddyfile (local inference + router mode; streaming-tuned)
 {
 	admin off
 	auto_https off
@@ -21,12 +21,28 @@ http:// {
 	handle @deployment {
 		request_header -Authorization
 		request_header -x-api-key
-		reverse_proxy unix//run/omarchy-ai-router/egress.sock
+		reverse_proxy unix//run/omarchy-ai-router/egress.sock {
+			flush_interval -1
+			transport http {
+				keepalive off
+				read_buffer 65536
+				write_buffer 65536
+				compression off
+			}
+		}
 	}
 	handle /v1/* {
 		request_header -Authorization
 		request_header -x-api-key
-		reverse_proxy unix//run/omarchy-ai-router/egress.sock
+		reverse_proxy unix//run/omarchy-ai-router/egress.sock {
+			flush_interval -1
+			transport http {
+				keepalive off
+				read_buffer 65536
+				write_buffer 65536
+				compression off
+			}
+		}
 	}
 	handle {
 		respond "forbidden" 403

@@ -12,9 +12,9 @@ description: Work safely and effectively with Nomarchy — an independent, unoff
   - `/usr/share/omarchy/`, `/usr/lib/omarchy/server/`
   - `/etc/omarchy-edition`, `/etc/omarchy-server-roles`, `/etc/omarchy-egress/`, `/etc/omarchy-nftables.conf`
   - `omarchy.slice`, `omarchy-inference.slice`, `omarchy-agents.slice`, `omarchy-agents-jobs.slice`
-  - `omarchy-egress-caddy.service`, `omarchy-split-lock-reap.service`, `omarchy-update-boot-check.service`
-  - `omarchy-edition`, `omarchy-edition-server`, `omarchy-server-status`, `omarchy-worktree`, `omarchy-sandbox-run`
-  - Machine-readable JSON schemas: `edition/1`, `server-status/1`, `nomarchy-host/1`, `nomarchy-doctor/1`, `nomarchy-actions/1`.
+  - `omarchy-egress-caddy.service`, `omarchy-split-lock-reap.service`, `omarchy-update-boot-check.service`, `omarchy-hc@.service`
+  - `omarchy-edition`, `omarchy-edition-server`, `omarchy-server-status`, `omarchy-worktree`, `omarchy-sandbox-run`, `omarchy-agent-run`
+  - Machine-readable JSON schemas: `edition/1`, `server-status/1`, `nomarchy-host/1`, `nomarchy-doctor/1`, `nomarchy-actions/1`, `nomarchy-agent-run/1`.
 
 ---
 
@@ -37,10 +37,10 @@ Systemd Cgroup v2 Slice Hierarchy (/etc/omarchy-server-roles -> omarchy-server-c
 ```
 
 ### Core Security & Isolation Layers
-1. **Zero-`0666` Device Lockdown:** `sync-device-lockdown` writes `/etc/udev/rules.d/50-udev-default.rules` and `static-nodes-permissions.conf` forcing `0660` permissions on `/dev/kvm`, `vhost-net`, `vhost-vsock`, `vsock`, `dri/renderD*`, `kfd`, `accel/*`, and `dma_heap/*`. The `omarchy-device-lockdown` mkinitcpio hook bakes these into the UKI, `default/libalpm/hooks/75-nomarchy-device-lockdown.hook` re-syncs them before `90-mkinitcpio-install.hook` whenever `systemd` updates udev/tmpfiles rules, and `omarchy-update-boot-check.service` validates them at boot.
-2. **Zero-Fork C Bubblewrap Sandbox (`omarchy-sandbox-run`):** `lib/server/omarchy-sandbox-run.c` validates `--workspace` / `--rw` paths via `realpath()` against **only** `/data/workspaces/...`, `/home/...`, or `/tmp/...` (up to 8 mounts), masks `/data/agent-accounts` with `--perms 0000 --tmpfs /data/agent-accounts`, unshares namespaces (`--unshare-all --die-with-parent --new-session`), and directly `execvp`s `bwrap` for `--net none`.
-3. **Zero-Trust Egress Broker (`--net gateway-only`):** Delegates to `omarchy-sandbox-run.sh`, bridging sandbox loopback `127.0.0.1:18080` over `socat` -> `/run/omarchy-egress/gateway.sock` -> `omarchy-egress-caddy.service` (Caddy v2.11 UNIX-socket proxy from `/etc/omarchy-egress/Caddyfile` or `worker.env`). In `worker.env` / `egress-caddy-run`, `OMARCHY_EGRESS_ALLOW_INSECURE_HTTP=1` and the `omarchy-lan-bench` fallback token apply **only** to loopback endpoints (`127.0.0.1`, `[::1]`, `localhost`); remote endpoints require `https://` (unless `OMARCHY_EGRESS_ALLOW_NON_LOOPBACK_HTTP=1`) plus `OMARCHY_EGRESS_REMOTE_WORKER_TOKEN` or `LoadCredentialEncrypted=omarchy.egress.remote_worker_token`.
-4. **Conflict-Free Firewall, Portable Admin Access & UKI:** `nftables.service` loads `/etc/omarchy-nftables.conf` via `/etc/systemd/system/nftables.service.d/10-nomarchy.conf` (zero Pacman conflict with Arch `nftables`, preserving Docker/Tailscale `iptables-nft`), paired with key-only AEAD OpenSSH (`05-omarchy-server-fast.conf`), `@wheel` `nproc` limits, `omarchy-ai-ops` tmpfiles ownership (`/run/omarchy-openclaw`), custom `OMARCHY_ADMIN_USER` image support, `zram` (`lz4`), and dynamic Direct-UKI presets (`ALL_kver="/boot/vmlinuz-linux-omarchy"`, `0` `limine*` hooks).
+1. **Zero-`0666` Device Lockdown:** `sync-device-lockdown` writes `/etc/udev/rules.d/50-udev-default.rules` and `static-nodes-permissions.conf` forcing `0660` permissions on `/dev/kvm`, `vhost-net`, `vhost-vsock`, `vsock`, `dri/renderD*`, `kfd`, `accel/*`, and `dma_heap/*`. It also expands systemd system-mode directory specifiers (`%S` → `/var/lib`, `%C` → `/var/cache`, `%L` → `/var/log`) in third-party tmpfiles drop-ins (e.g. `containers-common` for `podman`) before running full symlink-escape and protected-hierarchy checks. The `omarchy-device-lockdown` mkinitcpio hook bakes these into the UKI, `default/libalpm/hooks/75-nomarchy-device-lockdown.hook` re-syncs them before `90-mkinitcpio-install.hook` whenever `systemd` updates udev/tmpfiles rules, and `omarchy-update-boot-check.service` validates them at boot.
+2. **Native C Bubblewrap Sandbox (`omarchy-sandbox-run`):** `lib/server/omarchy-sandbox-run.c` validates `--workspace` / `--rw` and `--chdir` paths via `realpath()` against **only** `/data/workspaces/...`, `/home/...`, or `/tmp/...` (up to 8 mounts) and `--cache` paths against `/data/cache/...` (up to 4 mounts), auto-binds safe Git worktree metadata while keeping parent `hooks` and `config` read-only, creates an ephemeral writable `/tmp/sandbox-home`, masks both `/data/agent-accounts` and the caller's `~/.ssh` with `--perms 0000 --tmpfs`, unshares namespaces (`--unshare-all --die-with-parent --new-session`), and directly `execvp`s `bwrap` for `--net none`.
+3. **Zero-Trust Egress Broker (`--net gateway-only`):** Handled natively by `omarchy-sandbox-run` via an epoll TCP↔UNIX-socket relay (`127.0.0.1:18080` → `/run/omarchy-sandbox/gw.sock` → `/run/omarchy-egress/gateway.sock`, with a privileged `--uid` bridge when invoked as root) into `omarchy-egress-caddy.service` (Caddy v2.11 UNIX-socket proxy tuned with `flush_interval -1` and `transport http { keepalive off; read_buffer 65536; write_buffer 65536; compression off }`). In `worker.env` / `egress-caddy-run`, `OMARCHY_EGRESS_ALLOW_INSECURE_HTTP=1` and the `omarchy-lan-bench` fallback token apply **only** to loopback endpoints (`127.0.0.1`, `[::1]`, `localhost`); remote endpoints require `https://` (unless `OMARCHY_EGRESS_ALLOW_NON_LOOPBACK_HTTP=1`) plus `OMARCHY_EGRESS_REMOTE_WORKER_TOKEN` or `LoadCredentialEncrypted=omarchy.egress.remote_worker_token`.
+4. **Conflict-Free Firewall, Portable Admin Access, Persistent Sessions & UKI:** `nftables.service` loads `/etc/omarchy-nftables.conf` via `/etc/systemd/system/nftables.service.d/10-nomarchy.conf` (zero Pacman conflict with Arch `nftables`, preserving Docker/Tailscale `iptables-nft`), paired with key-only AEAD OpenSSH (`05-omarchy-server-fast.conf`), `pam_systemd.so` in SSH PAM (enabling `XDG_RUNTIME_DIR` and `systemd-run --user --scope`), `omarchy-hc@.service` for persistent `herdr-core` terminal sessions, silent login/wrapper `PATH` augmentation (`etc/profile.d/omarchy-agent-env.sh` + `lib/server/ssh-login-wrapper`), `@wheel` `nproc` limits, `omarchy-ai-ops` tmpfiles/cache ownership (`/run/omarchy-openclaw`, `/data/cache/*`), custom `OMARCHY_ADMIN_USER` image support, `zram` (`lz4`), and dynamic Direct-UKI presets (`ALL_kver="/boot/vmlinuz-linux-omarchy"`, `0` `limine*` hooks).
 5. **Conditional Docker & Strict Package Split:** `server-base` and `agent-worker` roles are genuinely Docker-free end-to-end — Docker packages (`docker`, `containerd`, `docker-buildx`, `docker-compose`) and `docker.socket` are installed and enabled **only** when the `inference` role is enabled (`20` packages in `omarchy-server-extra.packages`).
 
 ---
@@ -75,18 +75,22 @@ nomarchy worktree remove /data/workspaces/myrepo agent-task-1   # Stops fsmonito
 *(Underlying binary: `omarchy-worktree` / `/usr/share/omarchy/bin/omarchy-worktree`.)*
 
 ### C. Run Untrusted or Bounded Commands Inside the Sandbox
-Use `nomarchy sandbox` (which delegates directly to `omarchy-sandbox-run`):
+Use `omarchy-agent-run` for one-command isolated worktree + sandbox runs (`schema: nomarchy-agent-run/1`), or `nomarchy sandbox` / `omarchy-sandbox-run` directly:
 
 ```bash
-# Offline execution (--net none, C fast-path, ~9-13ms overhead):
-nomarchy sandbox --net none --workspace /data/workspaces/agent-task-1 -- cargo test
+# One-command ephemeral worktree + sandbox + git summary (JSON):
+omarchy-agent-run --repo /data/workspaces/myrepo --task agent-task-1 --net none \
+  --cache /data/cache/cargo --ephemeral --json -- cargo test
+
+# Offline execution (--net none, C fast-path):
+omarchy sandbox --net none --workspace /data/workspaces/agent-task-1 --chdir /data/workspaces/agent-task-1 -- cargo test
 
 # Filtered inference/gateway access over UNIX-socket proxy (--net gateway-only):
-nomarchy sandbox --net gateway-only --workspace /data/workspaces/agent-task-1 -- python3 run_eval.py
+omarchy sandbox --net gateway-only --workspace /data/workspaces/agent-task-1 -- python3 run_eval.py
 ```
 
-- Only `/data/workspaces/...`, `/home/...`, and `/tmp/...` subdirectories are allowed with `--workspace` / `--rw`. Attempting to bind `/etc` or `/` exits with `2` (`E_POLICY_DENIED`).
-- Running multiple sub-steps inside an existing sandbox: `/data/agent-accounts` is unreadable by design (`Permission denied` or empty tmpfs). Do not work around this.
+- Only `/data/workspaces/...`, `/home/...`, and `/tmp/...` subdirectories are allowed with `--workspace` / `--rw` / `--chdir`, and only `/data/cache/...` with `--cache`. Attempting to bind `/etc` or `/` exits with `2` (`E_POLICY_DENIED`).
+- Running multiple sub-steps inside an existing sandbox: `/data/agent-accounts` and the caller's `~/.ssh` are unreadable by design (`Permission denied` or empty tmpfs), and Git worktree `hooks`/`config` remain read-only. Do not work around this.
 
 ### D. Respect Maintenance & Slice Bounds
 - Check `maintenance.state` (`normal` vs `maintenance`) and `reboot_required` in `nomarchy status --json` or `omarchy-server-status --json`. Defer mutating package upgrades when maintenance mode is active.
@@ -109,7 +113,7 @@ nomarchy sandbox --net gateway-only --workspace /data/workspaces/agent-task-1 --
 | Area | Key Files | Local Verification |
 |---|---|---|
 | **Management TUI & CLI (`nomarchy`)** | `tui/src/{main,app,actions,menu,system,theme,ui}.rs`, `tui/Cargo.toml`, `bin/nomarchy` | `cargo test --locked --manifest-path tui/Cargo.toml`<br>`cargo clippy --locked --all-targets --manifest-path tui/Cargo.toml -- -D warnings`<br>`cargo build --release --locked --manifest-path tui/Cargo.toml` |
-| **Sandbox Launcher (C + Bash)** | `lib/server/omarchy-sandbox-run.c`, `lib/server/omarchy-sandbox-run.sh` | `gcc -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 lib/server/omarchy-sandbox-run.c -o /tmp/sb && /tmp/sb --help && rm /tmp/sb` |
+| **Sandbox Launcher & Agent Runner** | `lib/server/omarchy-sandbox-run.c`, `bin/omarchy-agent-run`, `lib/server/omarchy-sandbox-run.sh` | `gcc -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 lib/server/omarchy-sandbox-run.c -o /tmp/sb && /tmp/sb --help && rm /tmp/sb`<br>`./bin/omarchy-agent-run --help` |
 | **Package Split & Roles** | `install/omarchy-{base,server,server-extra}.packages`, `install/omarchy-server.dropped`, `install/server/roles/*.packages`, `bin/omarchy-dev-check-server-packages` | `./bin/omarchy-dev-check-server-packages --base install/omarchy-base.packages --skip-pacman` |
 | **Device Lockdown & Initramfs** | `boot/sync-device-lockdown`, `default/libalpm/hooks/75-nomarchy-device-lockdown.hook`, `initcpio/install/omarchy-{device-lockdown,server-slim}`, `default/udev/*` | `python3 -W error -m py_compile boot/sync-device-lockdown` |
 | **Cgroup Slicer, Firewall & Units** | `lib/server/omarchy-server-calc-limits`, `lib/server/update-boot-check`, `default/nftables/nftables.conf`, `default/systemd/system/{*,nftables.service.d/10-nomarchy.conf}` | `./lib/server/omarchy-server-calc-limits --roles server-base,agent-worker --json` |

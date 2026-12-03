@@ -1005,6 +1005,37 @@ def _is_proc_root_path(p: str) -> bool:
 
 SAFE_TMPF_SPECS = frozenset("mbHva%")
 
+SYSTEM_TMPF_DIR_SPECS = {
+    "S": "/var/lib",
+    "C": "/var/cache",
+    "L": "/var/log",
+}
+
+def _expand_system_tmpf_dir_specifiers(pat: str) -> str:
+    if "%" not in pat:
+        return pat
+    out = []
+    i = 0
+    n = len(pat)
+    while i < n:
+        if pat[i] == "%" and i + 1 < n:
+            nxt = pat[i + 1]
+            if nxt == "%":
+                out.append("%%")
+                i += 2
+                continue
+            repl = SYSTEM_TMPF_DIR_SPECS.get(nxt)
+            if repl is not None and i == 0 and (i + 2 == n or pat[i + 2] == "/"):
+                out.append(repl)
+                i += 2
+                continue
+            out.append(pat[i:i + 2])
+            i += 2
+            continue
+        out.append(pat[i])
+        i += 1
+    return "".join(out)
+
 def _has_unsafe_specifier(pat: str) -> bool:
     i = 0
     n = len(pat)
@@ -1079,6 +1110,7 @@ def _glob_hits_protected_via_symlinks(root: pathlib.Path, cand_raw: str, base_tp
         return True
     pl_keys = tuple(planned_links.keys()) if planned_links else ()
     for br in branches:
+        br = _expand_system_tmpf_dir_specifiers(br)
         if _is_proc_root_path(br) or (br.startswith("/proc/") and any(tok in br for tok in ("/root", "/cwd", "/fd", "/task"))):
             return True
         if _has_unsafe_specifier(br):
@@ -1513,12 +1545,14 @@ def _validate_other_tmpfiles_impl(root: pathlib.Path) -> None:
                             fail(f"tmpfiles C destination targeting protected config hierarchy in {p}: {s!r}")
             continue
 
-        has_glob_path = any(ch in raw_path for ch in TMPF_GLOB_META) or any(ch in unq for ch in TMPF_GLOB_META)
+        unq_exp = _expand_system_tmpf_dir_specifiers(unq)
+        raw_exp = _expand_system_tmpf_dir_specifiers(raw_path.replace('"', "").replace("'", ""))
+        has_glob_path = any(ch in raw_exp for ch in TMPF_GLOB_META) or any(ch in unq_exp for ch in TMPF_GLOB_META)
         if has_glob_path:
-            if any(_glob_hits_protected_via_symlinks(root, c, base_tp, p, s, planned_links=planned_links) for c in (unq, raw_path.replace('"', "").replace("'", ""))):
+            if any(_glob_hits_protected_via_symlinks(root, c, base_tp, p, s, planned_links=planned_links) for c in (unq_exp, raw_exp)):
                 fail(f"glob/specifier tmpfiles drop-in targeting protected device/config hierarchy in {p}: {s!r}")
             continue
-        raw_eff = _normalize_preserve_dotdot(unq) if unq.startswith("/") else unq
+        raw_eff = _normalize_preserve_dotdot(unq_exp) if unq_exp.startswith("/") else unq_exp
         norm = posixpath.normpath(raw_eff)
         if _is_proc_root_path(norm):
             fail(f"forbidden /proc/*/root tmpfiles path in {p}: {s!r}")

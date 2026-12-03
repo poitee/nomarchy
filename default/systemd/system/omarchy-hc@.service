@@ -1,0 +1,24 @@
+[Unit]
+Description=Nomarchy Headless herdr-core Daemon (%i)
+After=systemd-user-sessions.service
+
+[Service]
+Slice=omarchy-agents.slice
+User=%i
+Group=%i
+WorkingDirectory=~
+ExecStart=/usr/bin/hc serve
+KillMode=process
+Restart=always
+RestartSec=1
+RuntimeDirectory=omarchy-hc
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Environment=XDG_RUNTIME_DIR=/run/omarchy-hc
+Environment=HC_SOCKET=/run/omarchy-hc/herdr-core/default.sock
+Environment=HERDR_NO_AUTOSTART=1
+Environment=HC_HOLDER_GRACE_MS=3600000
+Environment=HERDR_PACKAGE_MANAGED=1
+
+[Install]
+WantedBy=multi-user.target
