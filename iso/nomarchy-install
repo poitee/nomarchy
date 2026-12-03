@@ -374,7 +374,19 @@ PART2_UUID=$(blkid -s PARTUUID -o value "$ROOT_PART")
 [[ -n $PART2_UUID ]] || { echo "Failed to read PARTUUID for $ROOT_PART" >&2; exit 1; }
 
 echo "=== [2/6] Installing Nomarchy Server packages ==="
-mkdir -p "$MNT/etc/default" "$MNT/boot/EFI/BOOT"
+LIMIT_ROLES="${LIMIT_ROLES//[[:space:]]/}"
+if [[ -z $LIMIT_ROLES ]]; then
+  INSTALL_MEM_KIB=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
+  INSTALL_MEM_GIB=$(( (${INSTALL_MEM_KIB:-0} + 524288) / 1048576 ))
+  if [[ $GENERIC_MODE -eq 1 ]] || (( INSTALL_MEM_GIB < 20 )); then
+    LIMIT_ROLES="server-base,agent-worker"
+  else
+    LIMIT_ROLES="server-base,inference,agent-worker"
+  fi
+fi
+echo "Resolved server roles: $LIMIT_ROLES"
+
+mkdir -p "$MNT/etc" "$MNT/boot/EFI/BOOT"
 if [[ $GENERIC_MODE -eq 1 ]]; then
   printf 'uninitialized\n' > "$MNT/etc/machine-id"
 else
@@ -383,26 +395,22 @@ fi
 chmod 0444 "$MNT/etc/machine-id"
 printf 'server\n' > "$MNT/etc/omarchy-edition"
 chmod 0644 "$MNT/etc/omarchy-edition"
-cat > "$MNT/etc/default/limine" <<EOF
-ESP_PATH="/boot"
-ENABLE_UKI=yes
-ENABLE_LIMINE_FALLBACK=no
-SET_LIMINE_AS_FALLBACK=no
-KERNEL_CMDLINE[default]+="root=PARTUUID=${PART2_UUID} zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs clocksource=kvm-clock overlay.redirect_dir=off overlay.metacopy=off quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog console=tty0 console=ttyS0,115200"
-EOF
 
-readarray -t PKGS < <(NOMARCHY_GENERIC="$GENERIC_MODE" python3 - "$NOMARCHY_SHARE" <<'PY'
+readarray -t PKGS < <(NOMARCHY_GENERIC="$GENERIC_MODE" NOMARCHY_LIMIT_ROLES="$LIMIT_ROLES" python3 - "$NOMARCHY_SHARE" <<'PY'
 import os, pathlib, sys
 share = pathlib.Path(sys.argv[1])
 def read_list(rel):
     return [ln.strip() for ln in (share / rel).read_text().splitlines() if ln.strip() and not ln.strip().startswith("#")]
 kept = ["neovim" if p == "nvim" else p for p in read_list("install/omarchy-server.packages")]
 extra = read_list("install/omarchy-server-extra.packages")
+roles = {r.strip() for r in os.environ.get("NOMARCHY_LIMIT_ROLES", "").split(",") if r.strip()}
 runtime = [
-    "docker", "docker-buildx", "docker-compose", "caddy", "crun",
-    "bubblewrap", "tinyproxy", "socat", "nftables", "iptables-nft",
-    "qemu-guest-agent", "herdr-core", "polkit", "python",
+    "caddy", "crun", "bubblewrap", "tinyproxy", "socat",
+    "nftables", "iptables-nft", "qemu-guest-agent", "herdr-core",
+    "polkit", "python",
 ]
+if "inference" in roles:
+    runtime.extend(["docker", "docker-buildx", "docker-compose"])
 if os.environ.get("NOMARCHY_GENERIC") == "1":
     runtime.append("cloud-init")
 for p in sorted(set(kept + extra + runtime)):
@@ -431,9 +439,11 @@ pacstrap -P "$MNT" "${PKGS[@]}"
 echo "=== [3/6] Installing Nomarchy configs, sandbox binary, and services ==="
 mkdir -p "$MNT/usr/share/omarchy/bin" \
   "$MNT/usr/share/doc/nomarchy" \
+  "$MNT/usr/share/licenses/nomarchy-server" \
+  "$MNT/usr/share/libalpm/hooks" \
   "$MNT/usr/share/omarchy/lib/server" \
   "$MNT/usr/share/omarchy/install/server/roles" \
-  "$MNT/usr/share/omarchy/default" \
+  "$MNT/usr/share/omarchy/default/server" \
   "$MNT/usr/share/omarchy/scripts" \
   "$MNT/usr/lib/omarchy/server" \
   "$MNT/usr/lib/initcpio/install" \
@@ -446,6 +456,7 @@ mkdir -p "$MNT/usr/share/omarchy/bin" \
   "$MNT/etc/systemd/network" \
   "$MNT/etc/systemd/journald.conf.d" \
   "$MNT/etc/systemd/resolved.conf.d" \
+  "$MNT/etc/systemd/system/nftables.service.d" \
   "$MNT/etc/omarchy-egress" \
   "$MNT/etc/systemd/system/docker.service.d" \
   "$MNT/etc/ssh/sshd_config.d" \
@@ -498,6 +509,13 @@ fi
 if [[ -f "$NOMARCHY_SHARE/AGENTS.md" ]]; then
   install -m 0644 "$NOMARCHY_SHARE/AGENTS.md" "$MNT/usr/share/doc/nomarchy/AGENTS.md"
 fi
+if [[ -f "$NOMARCHY_SHARE/LICENSE" ]]; then
+  install -m 0644 "$NOMARCHY_SHARE/LICENSE" "$MNT/usr/share/licenses/nomarchy-server/LICENSE"
+fi
+if [[ -f "$NOMARCHY_SHARE/default/libalpm/hooks/75-nomarchy-device-lockdown.hook" ]]; then
+  install -m 0644 "$NOMARCHY_SHARE/default/libalpm/hooks/75-nomarchy-device-lockdown.hook" \
+    "$MNT/usr/share/libalpm/hooks/75-nomarchy-device-lockdown.hook"
+fi
 
 install -m 0644 "$NOMARCHY_SHARE/default/sysusers.d/omarchy-server.conf" "$MNT/etc/sysusers.d/omarchy-server.conf"
 install -m 0644 "$NOMARCHY_SHARE/default/tmpfiles.d/omarchy-server.conf" "$MNT/etc/tmpfiles.d/omarchy-server.conf"
@@ -507,7 +525,18 @@ install -m 0644 "$NOMARCHY_SHARE/default/modprobe.d/90-omarchy-server-headless.c
 install -m 0644 "$NOMARCHY_SHARE/default/modprobe.d/91-omarchy-server-overlay.conf" "$MNT/etc/modprobe.d/91-omarchy-server-overlay.conf"
 install -m 0644 "$NOMARCHY_SHARE/default/journald.conf.d/10-omarchy-server.conf" "$MNT/etc/systemd/journald.conf.d/10-omarchy-server.conf"
 install -m 0644 "$NOMARCHY_SHARE/default/resolved.conf.d/10-omarchy-server.conf" "$MNT/etc/systemd/resolved.conf.d/10-omarchy-server.conf"
-install -m 0644 "$NOMARCHY_SHARE/default/nftables/nftables.conf" "$MNT/etc/nftables.conf"
+install -m 0644 "$NOMARCHY_SHARE/default/nftables/nftables.conf" "$MNT/etc/omarchy-nftables.conf"
+if [[ -f "$NOMARCHY_SHARE/default/systemd/system/nftables.service.d/10-nomarchy.conf" ]]; then
+  install -m 0644 "$NOMARCHY_SHARE/default/systemd/system/nftables.service.d/10-nomarchy.conf" \
+    "$MNT/etc/systemd/system/nftables.service.d/10-nomarchy.conf"
+else
+  cat > "$MNT/etc/systemd/system/nftables.service.d/10-nomarchy.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/nft -f /etc/omarchy-nftables.conf
+EOF
+  chmod 0644 "$MNT/etc/systemd/system/nftables.service.d/10-nomarchy.conf"
+fi
 install -m 0644 "$NOMARCHY_SHARE/default/sysctl.d/99-omarchy-server.conf" "$MNT/etc/sysctl.d/99-omarchy-server.conf"
 install -m 0644 "$NOMARCHY_SHARE/default/security/limits.d/99-omarchy-server.conf" "$MNT/etc/security/limits.d/99-omarchy-server.conf"
 if [[ $ADMIN_USER != "owner" ]]; then
@@ -519,6 +548,9 @@ install -m 0644 "$NOMARCHY_SHARE/default/network/20-wired.network" "$MNT/etc/sys
 install -m 0644 "$NOMARCHY_SHARE/etc/profile.d/omarchy-server-greet.sh" "$MNT/etc/profile.d/omarchy-server-greet.sh"
 install -m 0644 "$NOMARCHY_SHARE/default/server/Caddyfile.egress" "$MNT/etc/omarchy-egress/Caddyfile"
 install -m 0644 "$NOMARCHY_SHARE/default/server/Caddyfile.worker" "$MNT/etc/omarchy-egress/Caddyfile.worker"
+if [[ -f "$NOMARCHY_SHARE/default/server/Caddyfile.serve" ]]; then
+  install -m 0644 "$NOMARCHY_SHARE/default/server/Caddyfile.serve" "$MNT/usr/share/omarchy/default/server/Caddyfile.serve"
+fi
 install -m 0644 "$NOMARCHY_SHARE/default/systemd/zram-generator.conf" "$MNT/etc/systemd/zram-generator.conf"
 install -m 0644 "$NOMARCHY_SHARE/default/ssh/05-omarchy-server-fast.conf" "$MNT/etc/ssh/sshd_config.d/05-omarchy-server-fast.conf"
 install -m 0644 "$NOMARCHY_SHARE/default/ssh/90-omarchy-server.conf" "$MNT/etc/ssh/sshd_config.d/90-omarchy-server.conf"
@@ -533,11 +565,17 @@ EOF
 fi
 
 for uf in "$NOMARCHY_SHARE/default/systemd/system/"*; do
+  [[ -f $uf ]] || continue
   install -m 0644 "$uf" "$MNT/etc/systemd/system/$(basename "$uf")"
 done
 
+allow_insecure_http=0
+loopback_http_re='^http://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+)?(/|$)'
+if [[ $REMOTE_AI_URL =~ $loopback_http_re ]]; then
+  allow_insecure_http=1
+fi
 cat > "$MNT/etc/omarchy-egress/worker.env" <<EOF
-OMARCHY_EGRESS_ALLOW_INSECURE_HTTP=1
+OMARCHY_EGRESS_ALLOW_INSECURE_HTTP=${allow_insecure_http}
 OMARCHY_EGRESS_REMOTE_AI_URL=${REMOTE_AI_URL}
 EOF
 chmod 0644 "$MNT/etc/omarchy-egress/worker.env"
@@ -559,7 +597,8 @@ cat > "$MNT/etc/docker/daemon.json" <<'EOF'
 EOF
 chmod 0644 "$MNT/etc/docker/daemon.json"
 
-arch-chroot "$MNT" bash -c "containerd config default" | python3 -c '
+if [[ -x "$MNT/usr/bin/containerd" ]]; then
+  arch-chroot "$MNT" bash -c "containerd config default" | python3 -c '
 import re, sys
 txt = sys.stdin.read().replace("/var/lib/containerd", "/data/containerd", 1)
 unused = [
@@ -574,7 +613,8 @@ unused = [
 txt = re.sub(r"^disabled_plugins\s*=\s*\[.*?\]", "disabled_plugins = " + repr(unused), txt, count=1, flags=re.M)
 sys.stdout.write(txt)
 ' > "$MNT/etc/containerd/config.toml"
-chmod 0644 "$MNT/etc/containerd/config.toml"
+  chmod 0644 "$MNT/etc/containerd/config.toml"
+fi
 
 cat > "$MNT/etc/systemd/system/docker.service.d/10-omarchy-data.conf" <<'EOF'
 [Unit]
@@ -650,6 +690,10 @@ if [[ $GENERIC_MODE -eq 1 ]]; then
   arch-chroot "$MNT" passwd -l "$ADMIN_USER" >/dev/null
   : > "$MNT/home/${ADMIN_USER}/.ssh/authorized_keys"
   rm -f "$MNT/etc/ssh/ssh_host_"*
+  cloud_groups="[wheel, kvm, render, omarchy-ai-ops, omarchy-agent-acct]"
+  if [[ ",${LIMIT_ROLES}," == *",inference,"* ]]; then
+    cloud_groups="[wheel, kvm, render, docker, omarchy-ai-ops, omarchy-agent-acct]"
+  fi
   mkdir -p "$MNT/etc/cloud/cloud.cfg.d"
   cat > "$MNT/etc/cloud/cloud.cfg.d/90-nomarchy.cfg" <<EOF
 users:
@@ -660,7 +704,7 @@ system_info:
     name: ${ADMIN_USER}
     lock_passwd: true
     gecos: Nomarchy Server Owner
-    groups: [wheel, kvm, render, docker, omarchy-ai-ops, omarchy-agent-acct]
+    groups: ${cloud_groups}
     sudo: ["ALL=(ALL) NOPASSWD:ALL"]
     shell: /bin/bash
 EOF
@@ -697,15 +741,6 @@ EOF
 fi
 chmod 0440 "$MNT/etc/sudoers.d/10-wheel"
 
-INSTALL_MEM_KIB=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
-INSTALL_MEM_GIB=$(( (${INSTALL_MEM_KIB:-0} + 524288) / 1048576 ))
-if [[ -z $LIMIT_ROLES ]]; then
-  if [[ $GENERIC_MODE -eq 1 ]] || (( INSTALL_MEM_GIB < 20 )); then
-    LIMIT_ROLES="server-base,agent-worker"
-  else
-    LIMIT_ROLES="server-base,inference,agent-worker"
-  fi
-fi
 printf '%s\n' "$LIMIT_ROLES" > "$MNT/etc/omarchy-server-roles"
 chmod 0644 "$MNT/etc/omarchy-server-roles"
 arch-chroot "$MNT" /usr/share/omarchy/lib/server/omarchy-server-calc-limits \
@@ -717,6 +752,7 @@ arch-chroot "$MNT" /usr/lib/omarchy/server/sync-device-lockdown --validate-only 
 
 KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | head -n1)
 [[ -n $KVER ]] || { echo "Missing kernel under /usr/lib/modules" >&2; exit 1; }
+[[ -f "$MNT/usr/lib/modules/${KVER}/vmlinuz" ]] || { echo "Missing vmlinuz under /usr/lib/modules/${KVER}" >&2; exit 1; }
 
 cat > "$MNT/etc/mkinitcpio.conf.d/99-omarchy-server.conf" <<'EOF'
 MODULES=(btrfs sd_mod virtio_blk virtio_scsi virtio_pci nvme)
@@ -727,17 +763,28 @@ COMPRESSION="zstd"
 COMPRESSION_OPTIONS=(-3)
 EOF
 
-printf 'root=PARTUUID=%s zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs clocksource=kvm-clock overlay.redirect_dir=off overlay.metacopy=off quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog console=tty0 console=ttyS0,115200\n' "$PART2_UUID" > "$MNT/etc/kernel/cmdline"
+virt_type=""
+if command -v systemd-detect-virt >/dev/null 2>&1; then
+  virt_type=$(systemd-detect-virt --vm 2>/dev/null || true)
+fi
+clocksource_opt=""
+if [[ $virt_type == "kvm" || $virt_type == "qemu" ]]; then
+  clocksource_opt=" clocksource=kvm-clock"
+fi
+printf 'root=PARTUUID=%s zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs%s overlay.redirect_dir=off overlay.metacopy=off quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog console=tty0 console=ttyS0,115200\n' \
+  "$PART2_UUID" "$clocksource_opt" > "$MNT/etc/kernel/cmdline"
 
-cat > "$MNT/etc/mkinitcpio.d/linux-omarchy.preset" <<EOF
-ALL_kver="/usr/lib/modules/${KVER}/vmlinuz"
+rm -rf "$MNT/boot/"initramfs-*.img "$MNT/boot/"vmlinuz-* "$MNT/boot/limine.conf"* "$MNT/boot/EFI/Linux" "$MNT/boot/EFI/limine" 2>/dev/null || true
+mkdir -p "$MNT/boot/EFI/BOOT" "$MNT/etc/mkinitcpio.d"
+cp "$MNT/usr/lib/modules/${KVER}/vmlinuz" "$MNT/boot/vmlinuz-linux-omarchy"
+
+cat > "$MNT/etc/mkinitcpio.d/linux-omarchy.preset" <<'EOF'
+ALL_kver="/boot/vmlinuz-linux-omarchy"
 PRESETS=('default')
 default_uki="/boot/EFI/BOOT/BOOTX64.EFI"
 default_options="--cmdline /etc/kernel/cmdline"
 EOF
 
-rm -rf "$MNT/boot/"initramfs-*.img "$MNT/boot/"vmlinuz-* "$MNT/boot/limine.conf"* "$MNT/boot/EFI/Linux" "$MNT/boot/EFI/limine" 2>/dev/null || true
-mkdir -p "$MNT/boot/EFI/BOOT"
 arch-chroot "$MNT" /usr/bin/mkinitcpio -P
 
 if [[ $GENERIC_MODE -eq 0 && -d /sys/firmware/efi/efivars ]] && command -v efibootmgr >/dev/null 2>&1; then
@@ -749,29 +796,34 @@ fi
 
 echo "=== [6/6] Enabling server units & finalizing install ==="
 arch-chroot "$MNT" systemctl set-default multi-user.target
-arch-chroot "$MNT" systemctl enable \
-  systemd-networkd.service \
-  systemd-resolved.service \
-  systemd-timesyncd.service \
-  nftables.service \
-  sshd.service \
-  qemu-guest-agent.service \
-  docker.socket \
-  systemd-oomd.service \
-  fstrim.timer \
-  btrfs-scrub@-.timer \
-  omarchy-egress-caddy.service \
-  omarchy-split-lock-reap.service \
-  omarchy-update-boot-check.service \
+enable_units=(
+  systemd-networkd.service
+  systemd-resolved.service
+  systemd-timesyncd.service
+  nftables.service
+  sshd.service
+  qemu-guest-agent.service
+  systemd-oomd.service
+  fstrim.timer
+  btrfs-scrub@-.timer
+  omarchy-egress-caddy.service
+  omarchy-split-lock-reap.service
+  omarchy-update-boot-check.service
   getty@tty1.service
-if [[ $GENERIC_MODE -eq 1 ]]; then
-  arch-chroot "$MNT" systemctl enable \
-    cloud-init-local.service \
-    cloud-init-network.service \
-    cloud-init-main.service \
-    cloud-config.service \
-    cloud-final.service
+)
+if [[ ",${LIMIT_ROLES}," == *",inference,"* ]]; then
+  enable_units+=(docker.socket)
 fi
+if [[ $GENERIC_MODE -eq 1 ]]; then
+  enable_units+=(
+    cloud-init-local.service
+    cloud-init-network.service
+    cloud-init-main.service
+    cloud-config.service
+    cloud-final.service
+  )
+fi
+arch-chroot "$MNT" systemctl enable "${enable_units[@]}"
 arch-chroot "$MNT" systemctl mask \
   systemd-boot-random-seed.service \
   systemd-vconsole-setup.service \

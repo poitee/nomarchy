@@ -13,7 +13,7 @@ Synchronize Nomarchy CLI tools, Rust TUI binary (`nomarchy`), compiled C sandbox
 launcher (`omarchy-sandbox-run`), `skills.md`, `AGENTS.md`, package manifests,
 and systemd unit/sysusers descriptions onto the live host (/usr and /etc).
 
-Preserves local /etc/nftables.conf and /etc/ssh/* overrides, and does not
+Preserves existing /etc/omarchy-nftables.conf and /etc/ssh/* overrides, and does not
 restart sshd or drop active sessions.
 
 Options:
@@ -51,14 +51,21 @@ run_step "Ensure target directories under /usr/share/omarchy, /usr/share/doc/nom
   install -d \
     /usr/bin \
     /usr/share/doc/nomarchy \
+    /usr/share/licenses/nomarchy-server \
+    /usr/share/libalpm/hooks \
     /usr/share/omarchy/bin \
     /usr/share/omarchy/lib/server \
     /usr/share/omarchy/install \
+    /usr/share/omarchy/default/server \
     /usr/share/omarchy/scripts \
     /usr/lib/omarchy/server \
     /usr/lib/initcpio/install \
     /etc/systemd/system \
+    /etc/systemd/system/nftables.service.d \
     /etc/sysusers.d \
+    /etc/tmpfiles.d \
+    /etc/udev/rules.d \
+    /etc/modprobe.d \
     /etc/profile.d
 
 for bf in omarchy-edition omarchy-edition-server omarchy-dev-check-server-packages omarchy-server-status omarchy-worktree; do
@@ -133,23 +140,62 @@ run_step "Install /usr/share/doc/nomarchy/skills.md" \
   install -m 0644 "$REPO/skills.md" /usr/share/doc/nomarchy/skills.md
 run_step "Install /usr/share/doc/nomarchy/AGENTS.md" \
   install -m 0644 "$REPO/AGENTS.md" /usr/share/doc/nomarchy/AGENTS.md
+if [[ -f "$REPO/LICENSE" ]]; then
+  run_step "Install /usr/share/licenses/nomarchy-server/LICENSE" \
+    install -m 0644 "$REPO/LICENSE" /usr/share/licenses/nomarchy-server/LICENSE
+fi
+if [[ -f "$REPO/default/libalpm/hooks/75-nomarchy-device-lockdown.hook" ]]; then
+  run_step "Install /usr/share/libalpm/hooks/75-nomarchy-device-lockdown.hook" \
+    install -m 0644 "$REPO/default/libalpm/hooks/75-nomarchy-device-lockdown.hook" \
+      /usr/share/libalpm/hooks/75-nomarchy-device-lockdown.hook
+fi
+if [[ -f "$REPO/default/server/Caddyfile.serve" ]]; then
+  run_step "Install /usr/share/omarchy/default/server/Caddyfile.serve" \
+    install -m 0644 "$REPO/default/server/Caddyfile.serve" /usr/share/omarchy/default/server/Caddyfile.serve
+fi
 
 run_step "Install sysusers.d/omarchy-server.conf & profile.d/omarchy-server-greet.sh" \
   install -m 0644 "$REPO/default/sysusers.d/omarchy-server.conf" /etc/sysusers.d/omarchy-server.conf
+run_step "Install /etc/tmpfiles.d/omarchy-server.conf" \
+  install -m 0644 "$REPO/default/tmpfiles.d/omarchy-server.conf" /etc/tmpfiles.d/omarchy-server.conf
+run_step "Install /etc/udev/rules.d/90-omarchy-server-devices.rules" \
+  install -m 0644 "$REPO/default/udev/90-omarchy-server-devices.rules" /etc/udev/rules.d/90-omarchy-server-devices.rules
+run_step "Install /etc/udev/rules.d/91-omarchy-server-io.rules" \
+  install -m 0644 "$REPO/default/udev/91-omarchy-server-io.rules" /etc/udev/rules.d/91-omarchy-server-io.rules
+run_step "Install /etc/modprobe.d/90-omarchy-server-headless.conf" \
+  install -m 0644 "$REPO/default/modprobe.d/90-omarchy-server-headless.conf" /etc/modprobe.d/90-omarchy-server-headless.conf
+run_step "Install /etc/modprobe.d/91-omarchy-server-overlay.conf" \
+  install -m 0644 "$REPO/default/modprobe.d/91-omarchy-server-overlay.conf" /etc/modprobe.d/91-omarchy-server-overlay.conf
 run_step "Install /etc/profile.d/omarchy-server-greet.sh" \
   install -m 0644 "$REPO/etc/profile.d/omarchy-server-greet.sh" /etc/profile.d/omarchy-server-greet.sh
 
 for uf in "$REPO/default/systemd/system/"*; do
+  [[ -f $uf ]] || continue
   run_step "Install unit /etc/systemd/system/$(basename "$uf")" \
     install -m 0644 "$uf" "/etc/systemd/system/$(basename "$uf")"
 done
 
+if [[ -f "$REPO/default/systemd/system/nftables.service.d/10-nomarchy.conf" ]]; then
+  run_step "Install /etc/systemd/system/nftables.service.d/10-nomarchy.conf" \
+    install -m 0644 "$REPO/default/systemd/system/nftables.service.d/10-nomarchy.conf" \
+      /etc/systemd/system/nftables.service.d/10-nomarchy.conf
+fi
+if [[ ! -e /etc/omarchy-nftables.conf ]]; then
+  run_step "Install default /etc/omarchy-nftables.conf" \
+    install -m 0644 "$REPO/default/nftables/nftables.conf" /etc/omarchy-nftables.conf
+elif (( DRY_RUN == 1 )); then
+  echo "[dry-run] Preserve existing /etc/omarchy-nftables.conf"
+fi
+
 if (( DRY_RUN == 1 )); then
-  echo "[dry-run] Run systemd-sysusers and systemctl daemon-reload (if systemd active)"
+  echo "[dry-run] Run systemd-sysusers, systemd-tmpfiles, and systemctl daemon-reload (if systemd active)"
   echo "[dry-run] Run /usr/lib/omarchy/server/sync-device-lockdown --require-vendor --apply-live (if vendor rules exist)"
 else
   if command -v systemd-sysusers >/dev/null 2>&1; then
     systemd-sysusers >/dev/null 2>&1 || true
+  fi
+  if command -v systemd-tmpfiles >/dev/null 2>&1; then
+    systemd-tmpfiles --create /etc/tmpfiles.d/omarchy-server.conf >/dev/null 2>&1 || true
   fi
   if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
