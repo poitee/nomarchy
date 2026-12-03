@@ -45,6 +45,8 @@ jobs:
           )
           bash -n "${sh_files[@]}"
           shellcheck -s bash -S warning "${sh_files[@]}"
+          ./iso/nomarchy-install --help >/dev/null
+          ./scripts/build-server-iso.sh --help >/dev/null
 
       - name: Check Python syntax and compile sandbox C launcher
         run: |

@@ -5,40 +5,59 @@ set -euo pipefail
 NOMARCHY_SHARE="${NOMARCHY_SHARE:-/usr/share/nomarchy}"
 DISK=""
 HOSTNAME_VAL="nomarchy-server"
+ADMIN_USER="owner"
+TIMEZONE_VAL="UTC"
 ROOT_GB=24
 SSH_KEY_FILE=""
 GITHUB_USER=""
 OWNER_PW_FILE=""
 REMOTE_AI_URL="http://127.0.0.1:18400"
+ALLOW_SSH_PASSWORD=0
 GENERIC_MODE=0
+INTERACTIVE=0
 ASSUME_YES=0
 MNT=""
+TMP_STAGE=""
 
 usage() {
   cat <<'EOF'
-Usage: nomarchy-install --disk /dev/sdX [options]
+Usage:
+  nomarchy-install                        (interactive guided installer)
+  nomarchy-install --disk /dev/sdX [opts] (unattended / scripted installer)
 
 Options:
-  --disk <dev>           Target disk to wipe and partition (required, e.g. /dev/sda, /dev/nvme0n1)
-  --hostname <name>      Guest hostname (default: nomarchy-server)
-  --root-gb <n>          Size of Btrfs root partition in GiB; remainder becomes ext4 /data (default: 24)
-  --ssh-key <path>       Authorized SSH public key file for user owner
-  --github-user <user>   Import SSH public keys from https://github.com/<user>.keys
-  --owner-pw-file <path> Optional password file hashed for owner sudo (default: password locked)
-  --remote-ai-url <url>  Egress worker AI endpoint (default: http://127.0.0.1:18400)
-  --generic              Prepare cloud-init image with uninitialized machine-id and empty authorized_keys
-  --yes                  Skip interactive confirmation prompt before wiping --disk
+  --interactive            Launch interactive setup wizard
+  --disk <dev>             Target disk to wipe and partition (e.g. /dev/sda, /dev/nvme0n1)
+  --hostname <name>        Guest hostname (default: nomarchy-server)
+  --username <name>        Admin user account name (default: owner)
+  --timezone <tz>          System timezone under /usr/share/zoneinfo (default: UTC)
+  --root-gb <n>            Btrfs root size in GiB; remainder becomes ext4 /data (default: 24)
+  --ssh-key <path>         Authorized SSH public key file for admin user
+  --github-user <user>     Import SSH public keys from https://github.com/<user>.keys
+  --owner-pw-file <path>   Password file hashed for admin login & sudo
+  --allow-ssh-password     Allow SSH password authentication (default: key-only SSH)
+  --remote-ai-url <url>    Egress worker AI endpoint (default: http://127.0.0.1:18400)
+  --generic                Prepare cloud-init image with uninitialized machine-id
+  --yes                    Skip confirmation prompt before wiping --disk
 EOF
 }
 
+if [[ $# -eq 0 ]]; then
+  INTERACTIVE=1
+fi
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --interactive) INTERACTIVE=1; shift ;;
     --disk) DISK="${2:?missing --disk value}"; shift 2 ;;
     --hostname) HOSTNAME_VAL="${2:?missing --hostname value}"; shift 2 ;;
+    --username) ADMIN_USER="${2:?missing --username value}"; shift 2 ;;
+    --timezone) TIMEZONE_VAL="${2:?missing --timezone value}"; shift 2 ;;
     --root-gb) ROOT_GB="${2:?missing --root-gb value}"; shift 2 ;;
     --ssh-key) SSH_KEY_FILE="${2:?missing --ssh-key value}"; shift 2 ;;
     --github-user) GITHUB_USER="${2:?missing --github-user value}"; shift 2 ;;
     --owner-pw-file) OWNER_PW_FILE="${2:?missing --owner-pw-file value}"; shift 2 ;;
+    --allow-ssh-password) ALLOW_SSH_PASSWORD=1; shift ;;
     --remote-ai-url) REMOTE_AI_URL="${2:?missing --remote-ai-url value}"; shift 2 ;;
     --generic) GENERIC_MODE=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
@@ -64,21 +83,237 @@ cleanup() {
   if [[ -n $MNT && -d $MNT ]]; then
     rmdir "$MNT" 2>/dev/null || true
   fi
+  if [[ -n $TMP_STAGE && -d $TMP_STAGE ]]; then
+    rm -rf "$TMP_STAGE"
+  fi
 }
 trap cleanup EXIT
 
-(( EUID == 0 )) || { echo "Run as root (e.g. sudo nomarchy-install ...)" >&2; exit 1; }
-[[ -n $DISK && -b $DISK ]] || { echo "Valid block device required via --disk" >&2; exit 1; }
-[[ $HOSTNAME_VAL =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "Invalid hostname: $HOSTNAME_VAL" >&2; exit 1; }
-[[ $ROOT_GB =~ ^[0-9]+$ && $ROOT_GB -ge 12 ]] || { echo "--root-gb must be integer >= 12" >&2; exit 1; }
+valid_username() {
+  local u="$1"
+  [[ $u =~ ^[a-z_][a-z0-9_-]{0,31}$ && $u != "root" && $u != "nobody" ]]
+}
+
+check_network_screen() {
+  while true; do
+    echo
+    echo "=== [Step 1/5] Network Connectivity ==="
+    ip -br -4 addr show scope global 2>/dev/null || true
+    local def_route
+    def_route=$(ip route show default 2>/dev/null | head -n1 || true)
+    if [[ -n $def_route ]]; then
+      echo "Default route: $def_route"
+    else
+      echo "Default route: (none)"
+    fi
+    if curl -fsSLI --max-time 5 "https://pkgs.omarchy.org/stable/x86_64/omarchy.db" >/dev/null 2>&1; then
+      echo "Package repository check: ONLINE (pkgs.omarchy.org reachable)"
+      break
+    fi
+    echo "Package repository check: OFFLINE or unreachable."
+    echo "  [1] Configure Wi-Fi (iwctl)"
+    echo "  [2] Retry network check"
+    echo "  [3] Open diagnostic shell (type 'exit' to return)"
+    echo "  [4] Continue anyway"
+    read -r -p "Select option [1-4]: " net_opt
+    case "$net_opt" in
+      1) iwctl || true ;;
+      2) continue ;;
+      3) bash || true ;;
+      4) break ;;
+      *) echo "Invalid selection." ;;
+    esac
+  done
+}
+
+run_wizard() {
+  [[ -t 0 ]] || { echo "Interactive mode requires a TTY; pass CLI flags for unattended install." >&2; exit 2; }
+  mkdir -p /dev/shm
+  TMP_STAGE=$(mktemp -d /dev/shm/nomarchy-install.XXXXXX)
+  chmod 0700 "$TMP_STAGE"
+
+  echo "================================================================"
+  echo "  Nomarchy (Omarchy Server Edition) — Guided Installer"
+  echo "================================================================"
+
+  check_network_screen
+
+  echo
+  echo "=== [Step 2/5] Target Disk & Partitioning ==="
+  mapfile -t cand_disks < <(lsblk -d -p -n -o NAME,TYPE | awk '$2 == "disk" {print $1}' | grep -vE '^/dev/(loop|zram|ram|sr|fd)')
+  (( ${#cand_disks[@]} > 0 )) || { echo "No installable disks found." >&2; exit 1; }
+  for i in "${!cand_disks[@]}"; do
+    info=$(lsblk -d -n -o SIZE,MODEL,TRAN "${cand_disks[$i]}" 2>/dev/null | tr -s ' ')
+    printf '  [%d] %s (%s)\n' "$((i + 1))" "${cand_disks[$i]}" "$info"
+  done
+  while true; do
+    read -r -p "Select disk [1-${#cand_disks[@]}] or /dev/... path: " disk_pick
+    if [[ $disk_pick =~ ^[0-9]+$ ]] && (( disk_pick >= 1 && disk_pick <= ${#cand_disks[@]} )); then
+      DISK="${cand_disks[$((disk_pick - 1))]}"
+      break
+    elif [[ -b $disk_pick ]]; then
+      DISK="$disk_pick"
+      break
+    fi
+    echo "Invalid disk selection: $disk_pick"
+  done
+
+  while true; do
+    read -r -p "Btrfs root partition size in GiB (rest becomes /data ext4 fast_commit) [24]: " root_in
+    ROOT_GB="${root_in:-24}"
+    if [[ $ROOT_GB =~ ^[0-9]+$ && $ROOT_GB -ge 12 ]]; then
+      break
+    fi
+    echo "Please enter an integer >= 12."
+  done
+
+  echo
+  echo "=== [Step 3/5] System Identity & Admin Account ==="
+  while true; do
+    read -r -p "Hostname [nomarchy-server]: " host_in
+    HOSTNAME_VAL="${host_in:-nomarchy-server}"
+    if [[ $HOSTNAME_VAL =~ ^[a-z0-9][a-z0-9.-]*$ ]]; then
+      break
+    fi
+    echo "Invalid hostname (use lowercase alphanumeric, '-', '.')."
+  done
+
+  while true; do
+    read -r -p "Timezone (under /usr/share/zoneinfo, e.g. America/New_York) [UTC]: " tz_in
+    TIMEZONE_VAL="${tz_in:-UTC}"
+    if [[ -f "/usr/share/zoneinfo/${TIMEZONE_VAL}" ]]; then
+      break
+    fi
+    echo "Timezone not found: /usr/share/zoneinfo/${TIMEZONE_VAL}"
+  done
+
+  while true; do
+    read -r -p "Admin username [owner]: " user_in
+    ADMIN_USER="${user_in:-owner}"
+    if valid_username "$ADMIN_USER"; then
+      break
+    fi
+    echo "Invalid username (must match ^[a-z_][a-z0-9_-]{0,31}\$ and not root/nobody)."
+  done
+
+  local pw_tmp="${TMP_STAGE}/pw"
+  while true; do
+    read -r -s -p "Password for ${ADMIN_USER} (used for console login and sudo): " pw1
+    echo
+    read -r -s -p "Confirm password: " pw2
+    echo
+    if [[ -z $pw1 ]]; then
+      echo "Password cannot be empty."
+      continue
+    fi
+    if [[ $pw1 != "$pw2" ]]; then
+      echo "Passwords did not match; try again."
+      continue
+    fi
+    umask 077
+    printf '%s\n' "$pw1" > "$pw_tmp"
+    OWNER_PW_FILE="$pw_tmp"
+    unset pw1 pw2
+    break
+  done
+
+  echo
+  echo "=== [Step 4/5] SSH Access Setup ==="
+  echo "  [1] Import SSH keys from GitHub username (recommended)"
+  echo "  [2] Paste an SSH public key manually"
+  echo "  [3] Provide path to an existing SSH public key file"
+  echo "  [4] Enable SSH password login instead (no SSH key yet)"
+  local ssh_tmp="${TMP_STAGE}/authorized_keys"
+  while true; do
+    read -r -p "Select SSH method [1-4]: " ssh_opt
+    case "$ssh_opt" in
+      1)
+        read -r -p "GitHub username: " gh_in
+        if [[ -z $gh_in ]]; then
+          echo "Username cannot be empty."
+          continue
+        fi
+        if curl -fsSL "https://github.com/${gh_in}.keys" -o "$ssh_tmp" && [[ -s $ssh_tmp ]]; then
+          local kcnt
+          kcnt=$(grep -cve '^[[:space:]]*$' "$ssh_tmp")
+          echo "Imported ${kcnt} public key(s) from github.com/${gh_in}.keys"
+          SSH_KEY_FILE="$ssh_tmp"
+          GITHUB_USER=""
+          break
+        fi
+        echo "Could not fetch non-empty keys for GitHub user '${gh_in}'."
+        ;;
+      2)
+        read -r -p "Paste SSH public key (ssh-ed25519 / ssh-rsa ...): " pasted_key
+        if [[ $pasted_key == ssh-* ]]; then
+          printf '%s\n' "$pasted_key" > "$ssh_tmp"
+          SSH_KEY_FILE="$ssh_tmp"
+          break
+        fi
+        echo "Input does not look like an OpenSSH public key."
+        ;;
+      3)
+        read -r -p "Path to public key file: " path_in
+        if [[ -r $path_in && -s $path_in ]]; then
+          SSH_KEY_FILE="$path_in"
+          break
+        fi
+        echo "Unreadable or empty file: $path_in"
+        ;;
+      4)
+        ALLOW_SSH_PASSWORD=1
+        echo "SSH password login will be enabled (you can disable it later after adding keys)."
+        break
+        ;;
+      *) echo "Select 1-4." ;;
+    esac
+  done
+
+  echo
+  echo "=== [Step 5/5] Installation Summary ==="
+  echo "  Target disk   : $DISK (ALL DATA ON THIS DISK WILL BE ERASED)"
+  echo "  Layout        : 512M EFI (/boot) + ${ROOT_GB}G Btrfs (/) + remainder ext4 fast_commit (/data)"
+  echo "  Hostname      : $HOSTNAME_VAL"
+  echo "  Timezone      : $TIMEZONE_VAL"
+  echo "  Admin user    : $ADMIN_USER (sudo password set)"
+  if [[ -n $SSH_KEY_FILE ]]; then
+    echo "  SSH auth      : Public key ($(grep -cve '^[[:space:]]*$' "$SSH_KEY_FILE") key(s); password SSH off)"
+  else
+    echo "  SSH auth      : Password authentication enabled"
+  fi
+  echo
+  read -r -p "Type YES to wipe $DISK and begin installation: " confirm_in
+  [[ $confirm_in == "YES" ]] || { echo "Aborted." >&2; exit 1; }
+  ASSUME_YES=1
+}
+
+(( EUID == 0 )) || { echo "Run as root (e.g. sudo nomarchy-install)" >&2; exit 1; }
 [[ -d $NOMARCHY_SHARE/install ]] || { echo "Missing Nomarchy share dir: $NOMARCHY_SHARE" >&2; exit 1; }
 
-if [[ $GENERIC_MODE -eq 0 && -z $SSH_KEY_FILE && -z $GITHUB_USER ]]; then
-  echo "Provide --ssh-key <path>, --github-user <user>, or --generic" >&2
+if [[ $INTERACTIVE -eq 1 ]]; then
+  run_wizard
+fi
+
+[[ -n $DISK && -b $DISK ]] || { echo "Valid block device required via --disk (or run without args for wizard)" >&2; exit 1; }
+[[ $HOSTNAME_VAL =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "Invalid hostname: $HOSTNAME_VAL" >&2; exit 1; }
+valid_username "$ADMIN_USER" || { echo "Invalid --username: $ADMIN_USER" >&2; exit 1; }
+[[ -f "/usr/share/zoneinfo/${TIMEZONE_VAL}" ]] || { echo "Invalid --timezone: $TIMEZONE_VAL" >&2; exit 1; }
+[[ $ROOT_GB =~ ^[0-9]+$ && $ROOT_GB -ge 12 ]] || { echo "--root-gb must be integer >= 12" >&2; exit 1; }
+
+if [[ $GENERIC_MODE -eq 0 && $ALLOW_SSH_PASSWORD -eq 0 && -z $SSH_KEY_FILE && -z $GITHUB_USER ]]; then
+  echo "Provide --ssh-key <path>, --github-user <user>, --allow-ssh-password, or --generic" >&2
+  exit 1
+fi
+if [[ $ALLOW_SSH_PASSWORD -eq 1 && -z $OWNER_PW_FILE ]]; then
+  echo "--allow-ssh-password requires --owner-pw-file (or interactive wizard)" >&2
   exit 1
 fi
 if [[ -n $SSH_KEY_FILE && ! -r $SSH_KEY_FILE ]]; then
   echo "Unreadable --ssh-key file: $SSH_KEY_FILE" >&2
+  exit 1
+fi
+if [[ -n $OWNER_PW_FILE && ! -r $OWNER_PW_FILE ]]; then
+  echo "Unreadable --owner-pw-file: $OWNER_PW_FILE" >&2
   exit 1
 fi
 
@@ -223,6 +458,9 @@ install -m 0644 "$NOMARCHY_SHARE/default/modprobe.d/90-omarchy-server-headless.c
 install -m 0644 "$NOMARCHY_SHARE/default/journald.conf.d/10-omarchy-server.conf" "$MNT/etc/systemd/journald.conf.d/10-omarchy-server.conf"
 install -m 0644 "$NOMARCHY_SHARE/default/sysctl.d/99-omarchy-server.conf" "$MNT/etc/sysctl.d/99-omarchy-server.conf"
 install -m 0644 "$NOMARCHY_SHARE/default/security/limits.d/99-omarchy-server.conf" "$MNT/etc/security/limits.d/99-omarchy-server.conf"
+if [[ $ADMIN_USER != "owner" ]]; then
+  sed -i "s/^owner /${ADMIN_USER} /" "$MNT/etc/security/limits.d/99-omarchy-server.conf"
+fi
 install -m 0644 "$NOMARCHY_SHARE/default/git/gitconfig" "$MNT/etc/gitconfig"
 install -m 0644 "$NOMARCHY_SHARE/default/network/20-wired.network" "$MNT/etc/systemd/network/20-wired.network"
 install -m 0644 "$NOMARCHY_SHARE/etc/profile.d/omarchy-server-greet.sh" "$MNT/etc/profile.d/omarchy-server-greet.sh"
@@ -232,6 +470,14 @@ install -m 0644 "$NOMARCHY_SHARE/default/systemd/zram-generator.conf" "$MNT/etc/
 install -m 0644 "$NOMARCHY_SHARE/default/ssh/05-omarchy-server-fast.conf" "$MNT/etc/ssh/sshd_config.d/05-omarchy-server-fast.conf"
 install -m 0644 "$NOMARCHY_SHARE/default/ssh/90-omarchy-server.conf" "$MNT/etc/ssh/sshd_config.d/90-omarchy-server.conf"
 install -m 0644 "$NOMARCHY_SHARE/default/pam.d/sshd-server" "$MNT/etc/pam.d/sshd"
+
+# Sort before 05-omarchy-server-fast.conf (sshd applies first-match-wins)
+if [[ $ALLOW_SSH_PASSWORD -eq 1 ]]; then
+  cat > "$MNT/etc/ssh/sshd_config.d/01-omarchy-allow-password.conf" <<'EOF'
+PasswordAuthentication yes
+EOF
+  chmod 0644 "$MNT/etc/ssh/sshd_config.d/01-omarchy-allow-password.conf"
+fi
 
 for uf in "$NOMARCHY_SHARE/default/systemd/system/"*; do
   install -m 0644 "$uf" "$MNT/etc/systemd/system/$(basename "$uf")"
@@ -283,11 +529,6 @@ LimitNOFILE=1048576
 EOF
 chmod 0644 "$MNT/etc/systemd/system/docker.service.d/10-omarchy-data.conf"
 
-cat > "$MNT/etc/sudoers.d/10-wheel" <<'EOF'
-%wheel ALL=(ALL:ALL) ALL
-EOF
-chmod 0440 "$MNT/etc/sudoers.d/10-wheel"
-
 printf '%s\n' "$HOSTNAME_VAL" > "$MNT/etc/hostname"
 cat > "$MNT/etc/hosts" <<EOF
 127.0.0.1 localhost
@@ -295,6 +536,16 @@ cat > "$MNT/etc/hosts" <<EOF
 127.0.1.1 ${HOSTNAME_VAL}.localdomain ${HOSTNAME_VAL}
 EOF
 ln -sf ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
+
+cat > "$MNT/etc/issue" <<EOF
+
+Nomarchy (\n) — Omarchy Server Edition | Kernel \r (\l)
+IPv4: \4   IPv6: \6
+
+Connect via SSH: ssh ${ADMIN_USER}@\4
+
+EOF
+chmod 0644 "$MNT/etc/issue"
 
 genfstab -U "$MNT" | awk '!/^(\/swap\/|\/dev\/zram)/' | python3 -c '
 import sys
@@ -314,42 +565,43 @@ for ln in sys.stdin:
 
 echo "=== [4/6] Configuring users, /data hierarchy, and slice limits ==="
 systemd-sysusers --root="$MNT"
-arch-chroot "$MNT" bash -s <<'CHROOT_USERS'
+arch-chroot "$MNT" env ADMIN_USER="$ADMIN_USER" TIMEZONE_VAL="$TIMEZONE_VAL" bash -s <<'CHROOT_USERS'
 set -euo pipefail
-ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+ln -sf "/usr/share/zoneinfo/${TIMEZONE_VAL}" /etc/localtime
 echo "en_US.UTF-8 UTF-8" > /etc/locale.gen
 locale-gen >/dev/null
 echo "LANG=en_US.UTF-8" > /etc/locale.conf
 echo "KEYMAP=us" > /etc/vconsole.conf
 
-if ! id owner >/dev/null 2>&1; then
-  useradd -m -u 1000 -s /bin/bash -G wheel,omarchy-ai-ops,omarchy-agent-acct owner
+if ! id "$ADMIN_USER" >/dev/null 2>&1; then
+  useradd -m -u 1000 -s /bin/bash -G wheel,omarchy-ai-ops,omarchy-agent-acct "$ADMIN_USER"
 fi
 mkdir -p /data/{models,local-ai,docker,containerd,agent-accounts,workspaces,cache}
-chown owner:omarchy-agent-acct /data/agent-accounts
+chown "${ADMIN_USER}:omarchy-agent-acct" /data/agent-accounts
 chmod 0700 /data/agent-accounts
-chown owner:owner /data/workspaces
+chown "${ADMIN_USER}:${ADMIN_USER}" /data/workspaces
 chmod 0755 /data/workspaces
-mkdir -p /home/owner/.local/state/omarchy/agents /home/owner/.ssh
-chattr +C /home/owner
-ln -sfn /data/agent-accounts /home/owner/.local/state/omarchy/agents/accounts
-chmod 0700 /home/owner/.ssh
-chown -R owner:owner /home/owner/.local /home/owner/.ssh
-touch /var/lib/systemd/linger/owner
+mkdir -p "/home/${ADMIN_USER}/.local/state/omarchy/agents" "/home/${ADMIN_USER}/.ssh"
+chattr +C "/home/${ADMIN_USER}"
+ln -sfn /data/agent-accounts "/home/${ADMIN_USER}/.local/state/omarchy/agents/accounts"
+chmod 0700 "/home/${ADMIN_USER}/.ssh"
+chown -R "${ADMIN_USER}:${ADMIN_USER}" "/home/${ADMIN_USER}/.local" "/home/${ADMIN_USER}/.ssh"
+touch "/var/lib/systemd/linger/${ADMIN_USER}"
 CHROOT_USERS
 
+pw_is_set=0
 if [[ $GENERIC_MODE -eq 1 ]]; then
-  arch-chroot "$MNT" passwd -l owner >/dev/null
-  : > "$MNT/home/owner/.ssh/authorized_keys"
+  arch-chroot "$MNT" passwd -l "$ADMIN_USER" >/dev/null
+  : > "$MNT/home/${ADMIN_USER}/.ssh/authorized_keys"
   rm -f "$MNT/etc/ssh/ssh_host_"*
   mkdir -p "$MNT/etc/cloud/cloud.cfg.d"
-  cat > "$MNT/etc/cloud/cloud.cfg.d/90-nomarchy.cfg" <<'EOF'
+  cat > "$MNT/etc/cloud/cloud.cfg.d/90-nomarchy.cfg" <<EOF
 users:
   - default
 ssh_pwauth: false
 system_info:
   default_user:
-    name: owner
+    name: ${ADMIN_USER}
     lock_passwd: true
     gecos: Omarchy Server Owner
     groups: [wheel, kvm, render, docker, omarchy-ai-ops, omarchy-agent-acct]
@@ -359,23 +611,35 @@ EOF
 else
   if [[ -n $OWNER_PW_FILE && -r $OWNER_PW_FILE ]]; then
     pw_hash=$(openssl passwd -6 -stdin < "$OWNER_PW_FILE")
-    printf 'owner:%s\n' "$pw_hash" | chpasswd --root "$MNT" -e
+    printf '%s:%s\n' "$ADMIN_USER" "$pw_hash" | chpasswd --root "$MNT" -e
+    pw_is_set=1
   else
-    arch-chroot "$MNT" passwd -l owner >/dev/null
+    arch-chroot "$MNT" passwd -l "$ADMIN_USER" >/dev/null
   fi
   {
     [[ -n $SSH_KEY_FILE ]] && cat "$SSH_KEY_FILE"
     if [[ -n $GITHUB_USER ]]; then
       curl -fsSL "https://github.com/${GITHUB_USER}.keys"
     fi
-  } | awk 'NF && !seen[$0]++' > "$MNT/home/owner/.ssh/authorized_keys"
-  [[ -s "$MNT/home/owner/.ssh/authorized_keys" ]] || {
+  } | awk 'NF && !seen[$0]++' > "$MNT/home/${ADMIN_USER}/.ssh/authorized_keys"
+  if [[ $ALLOW_SSH_PASSWORD -eq 0 && ! -s "$MNT/home/${ADMIN_USER}/.ssh/authorized_keys" ]]; then
     echo "No SSH public keys resolved into authorized_keys" >&2
     exit 1
-  }
+  fi
 fi
-arch-chroot "$MNT" chown 1000:1000 /home/owner/.ssh/authorized_keys
-chmod 0600 "$MNT/home/owner/.ssh/authorized_keys"
+arch-chroot "$MNT" chown 1000:1000 "/home/${ADMIN_USER}/.ssh/authorized_keys"
+chmod 0600 "/home/${ADMIN_USER}/.ssh/authorized_keys"
+
+if [[ $pw_is_set -eq 1 ]]; then
+  cat > "$MNT/etc/sudoers.d/10-wheel" <<'EOF'
+%wheel ALL=(ALL:ALL) ALL
+EOF
+else
+  cat > "$MNT/etc/sudoers.d/10-wheel" <<'EOF'
+%wheel ALL=(ALL:ALL) NOPASSWD: ALL
+EOF
+fi
+chmod 0440 "$MNT/etc/sudoers.d/10-wheel"
 
 arch-chroot "$MNT" /usr/share/omarchy/lib/server/omarchy-server-calc-limits \
   --roles server-base,inference,agent-worker --apply --json
@@ -421,7 +685,8 @@ arch-chroot "$MNT" systemctl enable \
   fstrim.timer \
   omarchy-egress-caddy.service \
   omarchy-split-lock-reap.service \
-  omarchy-update-boot-check.service
+  omarchy-update-boot-check.service \
+  getty@tty1.service
 if [[ $GENERIC_MODE -eq 1 ]]; then
   arch-chroot "$MNT" systemctl enable \
     cloud-init-local.service \
@@ -430,7 +695,6 @@ if [[ $GENERIC_MODE -eq 1 ]]; then
     cloud-config.service \
     cloud-final.service
 fi
-arch-chroot "$MNT" systemctl disable getty@tty1.service 2>/dev/null || true
 arch-chroot "$MNT" systemctl mask \
   systemd-boot-random-seed.service \
   systemd-vconsole-setup.service \
@@ -442,4 +706,10 @@ umount -R "$MNT"
 rmdir "$MNT"
 MNT=""
 
+echo
+echo "================================================================"
 echo "INSTALL COMPLETE on $DISK (EFI=$EFI_PART root=$ROOT_PART data=$DATA_PART)"
+echo "Reboot and remove the ISO media."
+echo "The console login screen will display the server IPv4 and SSH command:"
+echo "  ssh ${ADMIN_USER}@<server-ip>"
+echo "================================================================"

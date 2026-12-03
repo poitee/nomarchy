@@ -324,17 +324,34 @@ system_info:
     shell: /bin/bash
 EOF
 else
+  pw_is_set=0
   if [[ -n $OWNER_PW_FILE && -r $OWNER_PW_FILE ]]; then
     PW_HASH=$(openssl passwd -6 -stdin < "$OWNER_PW_FILE")
     printf 'owner:%s\n' "$PW_HASH" | chpasswd --root "$MNT" -e
+    pw_is_set=1
   else
     arch-chroot "$MNT" passwd -l owner >/dev/null
+  fi
+  if [[ $pw_is_set -eq 0 ]]; then
+    cat > "$MNT/etc/sudoers.d/10-wheel" <<'EOF'
+%wheel ALL=(ALL:ALL) NOPASSWD: ALL
+EOF
+    chmod 0440 "$MNT/etc/sudoers.d/10-wheel"
   fi
   {
     [[ -r $AUTH_KEYS_SRC ]] && cat "$AUTH_KEYS_SRC"
     [[ -n $EXTRA_PUB_SRC && -r $EXTRA_PUB_SRC ]] && cat "$EXTRA_PUB_SRC"
   } | awk '!seen[$0]++' > "$MNT/home/owner/.ssh/authorized_keys"
 fi
+cat > "$MNT/etc/issue" <<'EOF'
+
+Nomarchy (\n) — Omarchy Server Edition | Kernel \r (\l)
+IPv4: \4   IPv6: \6
+
+Connect via SSH: ssh owner@\4
+
+EOF
+chmod 0644 "$MNT/etc/issue"
 arch-chroot "$MNT" chown 1000:1000 /home/owner/.ssh/authorized_keys
 chmod 0600 "$MNT/home/owner/.ssh/authorized_keys"
 
@@ -387,7 +404,8 @@ arch-chroot "$MNT" systemctl enable \
   fstrim.timer \
   omarchy-egress-caddy.service \
   omarchy-split-lock-reap.service \
-  omarchy-update-boot-check.service
+  omarchy-update-boot-check.service \
+  getty@tty1.service
 if [[ $GENERIC_IMAGE == 1 ]]; then
   arch-chroot "$MNT" systemctl enable \
     cloud-init-local.service \
@@ -396,7 +414,6 @@ if [[ $GENERIC_IMAGE == 1 ]]; then
     cloud-config.service \
     cloud-final.service
 fi
-arch-chroot "$MNT" systemctl disable getty@tty1.service 2>/dev/null || true
 arch-chroot "$MNT" systemctl mask \
   systemd-boot-random-seed.service \
   systemd-vconsole-setup.service \

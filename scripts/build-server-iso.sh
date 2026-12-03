@@ -108,6 +108,35 @@ rm -f \
   "$PROFILE_DIR/airootfs/etc/systemd/system/dbus-org.freedesktop.ModemManager1.service" \
   "$PROFILE_DIR/airootfs/usr/local/bin/livecd-sound"
 
+# Live console issue, serial autologin (ttyS0), and interactive welcome helper
+cat > "$PROFILE_DIR/airootfs/etc/issue" <<'EOF'
+
+Nomarchy Live Installer (\n) | IPv4: \4 | TTY: \l
+
+EOF
+
+mkdir -p "$PROFILE_DIR/airootfs/etc/systemd/system/serial-getty@ttyS0.service.d"
+cat > "$PROFILE_DIR/airootfs/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --autologin root --noreset --noclear --keep-baud 115200,57600,38400,9600 - ${TERM}
+EOF
+
+mkdir -p "$PROFILE_DIR/airootfs/etc/profile.d"
+cat > "$PROFILE_DIR/airootfs/etc/profile.d/nomarchy-live-welcome.sh" <<'EOF'
+# shellcheck shell=bash
+if [[ $- == *i* && -t 0 && -t 1 && -z ${NOMARCHY_WELCOME_SHOWN:-} ]]; then
+  export NOMARCHY_WELCOME_SHOWN=1
+  echo ""
+  echo "=== Live Network & Storage Summary ==="
+  ip -br -4 addr show scope global 2>/dev/null || echo "  (no IPv4 assigned yet; check Ethernet or run 'iwctl' for Wi-Fi)"
+  lsblk -d -p -o NAME,SIZE,MODEL,TRAN 2>/dev/null | grep -vE '^/dev/(loop|zram|ram|sr)' || true
+  echo ""
+  echo "Run 'nomarchy-install' to start the guided installer (or 'nomarchy-install --help')."
+fi
+EOF
+chmod 0644 "$PROFILE_DIR/airootfs/etc/profile.d/nomarchy-live-welcome.sh"
+
 # Bundle Nomarchy Server payload and installer CLI into live environment
 SHARE_DST="$PROFILE_DIR/airootfs/usr/share/nomarchy"
 mkdir -p "$SHARE_DST" "$PROFILE_DIR/airootfs/usr/local/bin"
@@ -119,11 +148,10 @@ install -m 0755 "$REPO/iso/nomarchy-install" "$PROFILE_DIR/airootfs/usr/local/bi
 
 cat > "$PROFILE_DIR/airootfs/etc/motd" <<'EOF'
 === Nomarchy (Omarchy Server Edition) Live Installer ===
-Run automated disk install:
-  nomarchy-install --disk /dev/sdX --hostname nomarchy-server --github-user <gh-user>
-Generic cloud-init install:
-  nomarchy-install --disk /dev/sdX --generic
-See `nomarchy-install --help` for all options.
+Guided setup:   nomarchy-install
+Unattended:     nomarchy-install --disk /dev/sdX --hostname nomarchy-server --github-user <gh-user>
+Cloud-init:     nomarchy-install --disk /dev/sdX --generic
+Wi-Fi (iwd):    iwctl   |   Network interfaces: ip -br -4 addr   |   Help: nomarchy-install --help
 EOF
 
 echo "Building ISO via mkarchiso (version=$VERSION)..."

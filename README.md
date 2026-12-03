@@ -158,7 +158,10 @@ omarchy-worktree remove /data/workspaces/myrepo agent-task-1
 
 - **Continuous Integration ([ci.yml](.github/workflows/ci.yml)):** Every push/PR checks shell syntax + `shellcheck`, Python bytecode compilation, `-Werror` compilation of `omarchy-sandbox-run.c`, JSON schemas, live Arch package resolution (`pacman -Sp`), and `caddy adapt` validation across all Caddy configs inside `archlinux:latest`.
 - **Automated Releases ([release-images.yml](.github/workflows/release-images.yml)):** Pushing a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or triggering `workflow_dispatch` builds and attests both release assets:
-  - `nomarchy-server-<version>-x86_64.iso` — UEFI/BIOS headless live installer built via [build-server-iso.sh](scripts/build-server-iso.sh) (`archiso`), bundling [nomarchy-install](iso/nomarchy-install) (`nomarchy-install --disk /dev/sdX --github-user <user>` or `--generic`).
+  - `nomarchy-server-<version>-x86_64.iso` — UEFI/BIOS headless live installer built via [build-server-iso.sh](scripts/build-server-iso.sh) (`archiso`), auto-logging in on both VGA (`tty1`) and serial (`ttyS0`) consoles with live IPv4/disk discovery (`iwctl` ready for Wi-Fi) and [nomarchy-install](iso/nomarchy-install):
+    - **Guided wizard (`nomarchy-install`):** Checks network/Wi-Fi, lists target disks & root/data split, prompts for hostname, timezone, admin username, hidden password (`sudo` + console), and SSH access (GitHub `.keys`, pasted/file public key, or opt-in password SSH).
+    - **Unattended CLI (`--disk /dev/sdX --username ... --github-user ... --owner-pw-file ... --yes`):** Scriptable bare-metal or VM install (`--allow-ssh-password`, `--generic` for `cloud-init`).
+    - **Post-reboot console display:** Both VGA (`tty1`) and serial (`ttyS0`) login prompts print the server hostname, live IPv4 address (`\4`), and `ssh <username>@<ip>` command via `/etc/issue`.
   - `nomarchy-server-<version>-x86_64.qcow2` — generic `cloud-init` VM image (`OMARCHY_GENERIC_IMAGE=1`) ready for Proxmox Cloud-Init or QEMU without baked SSH keys or passwords.
   - `SHA256SUMS` — checksum manifest + SLSA build provenance attestations.
 
