@@ -6,7 +6,7 @@
 
 Headless Arch/Omarchy Linux server profile (`edition: server`) tuned for private local inference and isolated multi-agent development workspaces.
 
-[ISO Install Walkthrough](docs/INSTALL-ISO.md) · [Features](docs/FEATURES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Upstream Sync](docs/UPSTREAM-SYNC.md) · [Attributions](docs/ATTRIBUTIONS.md) · [RFC Specification](docs/RFC-omarchy-server-ai.md)
+[ISO Install Walkthrough](docs/INSTALL-ISO.md) · [Management TUI](docs/TUI.md) · [Features](docs/FEATURES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Upstream Sync](docs/UPSTREAM-SYNC.md) · [Attributions](docs/ATTRIBUTIONS.md) · [RFC Specification](docs/RFC-omarchy-server-ai.md)
 
 ![Live Nomarchy Server session showing status banner, storage, zram, device lockdown, and sandbox isolation](assets/terminal-live.png)
 
@@ -45,6 +45,24 @@ All numbers below come from interleaved real-VM A/B runs on the same KVM/OVMF ho
 - **Topology-Scaled Cgroups & Direct UKI Boot:** [omarchy-server-calc-limits](lib/server/omarchy-server-calc-limits) sizes systemd slices from guest RAM/cores; [omarchy-server-slim](initcpio/install/omarchy-server-slim) builds a `hwdb`-free `zstd` direct `BOOTX64.EFI` UKI.
 
 See [docs/FEATURES.md](docs/FEATURES.md) for the complete component breakdown.
+
+---
+
+## Management TUI (`nomarchy`)
+
+Run `nomarchy` over SSH or a serial console (`nomarchy --ascii`) for a `< 1 MiB` Ratatui server dashboard with `500 ms` rolling CPU/RAM/Disk/Net/GPU sparklines, fuzzy `/` command search across all `79` actions, `fzf` Arch/AUR package browsers, `mise` dev-env & database provisioning, `0xSero` Local AI setup, device lockdown audits, and 8 built-in Omarchy themes.
+
+[![Nomarchy Management TUI Main Menu](assets/tui-01-main-menu.png)](docs/TUI.md)
+[![Nomarchy Management TUI Live Performance Graphs](assets/tui-02-perf-graphs.png)](docs/TUI.md)
+
+```bash
+nomarchy              # Open interactive menu
+nomarchy --perf       # Jump straight to Live Performance Graphs
+nomarchy --read-only  # Safe inspection mode (blocks mutating actions)
+nomarchy --ascii      # ASCII + ANSI-16 mode for serial consoles (qm terminal / ttyS0)
+```
+
+See [docs/TUI.md](docs/TUI.md) for all 5 screenshots, CLI flags, keyboard shortcuts, themes, and the full 9-category menu reference.
 
 ---
 
@@ -188,7 +206,7 @@ sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-
 
 | Path | Contents |
 |---|---|
-| [bin/](bin/) | CLI tools (`omarchy-edition*`, `omarchy-server-status`, `omarchy-worktree`, `omarchy-dev-check-server-packages`) |
+| [bin/](bin/) | CLI tools (`nomarchy` launcher, `omarchy-edition*`, `omarchy-server-status`, `omarchy-worktree`, `omarchy-dev-check-server-packages`) |
 | [tui/](tui/) | Rust + Ratatui on-server management TUI (`nomarchy` — live perf graphs, `fzf` packages, `mise` dev-env, `0xSero` Local AI, agents, lockdown, themes) |
 | [boot/sync-device-lockdown](boot/sync-device-lockdown) | Device node lockdown generator & live/initramfs validator |
 | [initcpio/](initcpio/) | `mkinitcpio` hooks (`omarchy-device-lockdown`, `omarchy-server-slim`) |
@@ -200,7 +218,7 @@ sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-
 | [scripts/](scripts/) | Image builder ([build-server-image.sh](scripts/build-server-image.sh)), ISO builder ([build-server-iso.sh](scripts/build-server-iso.sh)), and Arch repo CI bootstrap ([ci-bootstrap-omarchy-repo.sh](scripts/ci-bootstrap-omarchy-repo.sh)) |
 | [packaging/](packaging/) | Arch Linux `nomarchy-server` `PKGBUILD` & `.install` hook (`backup=()` safe in-place server upgrades) |
 | [.github/workflows/](.github/workflows/) | [ci.yml](.github/workflows/ci.yml), [release-images.yml](.github/workflows/release-images.yml), and [upstream-sync.yml](.github/workflows/upstream-sync.yml) |
-| [docs/](docs/) | [INSTALL-ISO.md](docs/INSTALL-ISO.md), [FEATURES.md](docs/FEATURES.md), [BENCHMARKS.md](docs/BENCHMARKS.md), [UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md), [ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md), [RFC-omarchy-server-ai.md](docs/RFC-omarchy-server-ai.md) |
+| [docs/](docs/) | [INSTALL-ISO.md](docs/INSTALL-ISO.md), [TUI.md](docs/TUI.md), [FEATURES.md](docs/FEATURES.md), [BENCHMARKS.md](docs/BENCHMARKS.md), [UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md), [ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md), [RFC-omarchy-server-ai.md](docs/RFC-omarchy-server-ai.md) |
 
 ## Attributions Summary
 

@@ -147,7 +147,7 @@ Connect from your workstation:
 ssh owner@<server-ip>
 ```
 
-Once connected, verify system health or launch the interactive TUI:
+Once connected, verify system health or launch the interactive TUI (see the **[Management TUI Guide](TUI.md)** for keyboard shortcuts, live performance graphs, themes, and full menu reference):
 
 ```bash
 nomarchy                        # launch Rust/Ratatui server management TUI
