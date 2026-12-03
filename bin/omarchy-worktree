@@ -18,7 +18,7 @@ EOF
 
 validate_name() {
   local name="$1"
-  if [[ -z $name || $name == "." || $name == ".." || $name == *"/"* || $name == *".."* ]]; then
+  if [[ -z $name || $name == "." || $name == ".." || $name == -* || $name == *"/"* || $name == *".."* ]]; then
     echo "E_WORKTREE_INVALID_NAME: $name" >&2
     exit 2
   fi
@@ -27,6 +27,7 @@ validate_name() {
 (( $# >= 2 )) || usage
 cmd="$1"
 repo="$2"
+git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || { echo "E_WORKTREE_NOT_GIT_REPO: $repo" >&2; exit 2; }
 
 case "$cmd" in
   create)
@@ -44,11 +45,13 @@ case "$cmd" in
       git -C "$repo" worktree add -q -b "$name" "$wt_dir" "$ref"
     fi
 
-    git -C "$repo" config extensions.worktreeConfig true
+    if [[ $(git -C "$repo" config --bool extensions.worktreeConfig 2>/dev/null || true) != "true" ]]; then
+      git -C "$repo" config extensions.worktreeConfig true
+    fi
     git -C "$wt_dir" config --worktree core.fsmonitor true
     git -C "$wt_dir" config --worktree core.untrackedCache true
-    git -C "$repo" commit-graph write --reachable --changed-paths >/dev/null 2>&1 || true
-    git -C "$wt_dir" status --porcelain >/dev/null
+    git -C "$repo" commit-graph write --reachable --changed-paths --split=no-merge >/dev/null 2>&1 || true
+    git -C "$wt_dir" status --porcelain </dev/null >/dev/null 2>&1
     printf '%s\n' "$wt_dir"
     ;;
   remove)
@@ -59,9 +62,11 @@ case "$cmd" in
     if [[ -d $wt_dir ]]; then
       git -C "$wt_dir" fsmonitor--daemon stop >/dev/null 2>&1 || true
       git -C "$repo" worktree remove --force "$wt_dir"
+    else
+      git -C "$repo" worktree prune >/dev/null 2>&1 || true
     fi
     if git -C "$repo" show-ref --verify --quiet "refs/heads/$name"; then
-      git -C "$repo" branch -D -q "$name"
+      git -C "$repo" branch -D -q -- "$name"
     fi
     ;;
   list)

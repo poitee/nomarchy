@@ -38,9 +38,12 @@ def main() -> int:
     load1 = pathlib.Path("/proc/loadavg").read_text(encoding="utf-8").split()[0]
     maint_p = pathlib.Path("/var/lib/omarchy/state/maintenance/state.json")
     maint_state = "normal"
+    reboot_required = False
     if maint_p.is_file():
         try:
-            maint_state = json.loads(maint_p.read_text(encoding="utf-8")).get("state", "normal")
+            maint_data = json.loads(maint_p.read_text(encoding="utf-8"))
+            maint_state = maint_data.get("state", "normal")
+            reboot_required = bool(maint_data.get("reboot_required", False))
         except Exception:
             maint_state = "unknown"
 
@@ -56,7 +59,7 @@ def main() -> int:
         "stale": elapsed_ms > args.timeout,
         "load1": load1,
         "memory_mib": {"total": mem_tot, "used": mem_used, "available": mem_avail},
-        "maintenance": {"state": maint_state, "reboot_required": False},
+        "maintenance": {"state": maint_state, "reboot_required": reboot_required},
         "egress_gateway_socket": egress_sock,
     }
     if args.json:

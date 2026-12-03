@@ -432,6 +432,7 @@ mkdir -p "$MNT/usr/share/omarchy/bin" \
   "$MNT/usr/share/omarchy/lib/server" \
   "$MNT/usr/share/omarchy/install/server/roles" \
   "$MNT/usr/share/omarchy/default" \
+  "$MNT/usr/share/omarchy/scripts" \
   "$MNT/usr/lib/omarchy/server" \
   "$MNT/usr/lib/initcpio/install" \
   "$MNT/etc/sysusers.d" \
@@ -482,6 +483,12 @@ install -m 0755 "$NOMARCHY_SHARE/boot/sync-device-lockdown" "$MNT/usr/lib/omarch
 install -m 0644 "$NOMARCHY_SHARE/initcpio/install/omarchy-device-lockdown" "$MNT/usr/lib/initcpio/install/omarchy-device-lockdown"
 install -m 0644 "$NOMARCHY_SHARE/initcpio/install/omarchy-server-slim" "$MNT/usr/lib/initcpio/install/omarchy-server-slim"
 cp -a "$NOMARCHY_SHARE/install/"* "$MNT/usr/share/omarchy/install/"
+if [[ -f "$NOMARCHY_SHARE/UPSTREAM.json" ]]; then
+  install -m 0644 "$NOMARCHY_SHARE/UPSTREAM.json" "$MNT/usr/share/omarchy/UPSTREAM.json"
+fi
+if [[ -f "$NOMARCHY_SHARE/scripts/sync-upstream-omarchy.py" ]]; then
+  install -m 0755 "$NOMARCHY_SHARE/scripts/sync-upstream-omarchy.py" "$MNT/usr/share/omarchy/scripts/sync-upstream-omarchy.py"
+fi
 
 install -m 0644 "$NOMARCHY_SHARE/default/sysusers.d/omarchy-server.conf" "$MNT/etc/sysusers.d/omarchy-server.conf"
 install -m 0644 "$NOMARCHY_SHARE/default/tmpfiles.d/omarchy-server.conf" "$MNT/etc/tmpfiles.d/omarchy-server.conf"

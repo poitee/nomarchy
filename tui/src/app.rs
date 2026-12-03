@@ -65,6 +65,7 @@ pub struct App {
     pub nav_stack: Vec<(MenuId, usize)>,
     pub modal: Option<Modal>,
     pub toast: Option<(String, bool)>, // (message, is_error)
+    pub busy_label: Option<String>,
     pub pending_exec: Option<CommandSpec>,
     pub read_only: bool,
     pub demo: bool,
@@ -98,6 +99,7 @@ impl App {
             nav_stack: vec![(MenuId::Root, 0)],
             modal: None,
             toast: None,
+            busy_label: None,
             pending_exec: None,
             read_only,
             demo,
@@ -145,6 +147,7 @@ impl App {
         if self.demo {
             self.perf.sample_demo();
         } else {
+            self.host.refresh_fast_metrics();
             let gpu_busy = self.host.gpus.first().and_then(|g| g.busy_pct);
             self.perf.sample_live(self.host.mem_pct(), gpu_busy);
         }
@@ -483,6 +486,25 @@ impl App {
                 KeyCode::Backspace => {
                     if let Some(f) = fields.get_mut(*active_field) {
                         f.value.pop();
+                    }
+                    *error = None;
+                    self.modal = Some(modal);
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if let Some(f) = fields.get_mut(*active_field) {
+                        f.value.clear();
+                    }
+                    *error = None;
+                    self.modal = Some(modal);
+                }
+                KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if let Some(f) = fields.get_mut(*active_field) {
+                        let trimmed = f.value.trim_end();
+                        if let Some(pos) = trimmed.rfind(char::is_whitespace) {
+                            f.value.truncate(pos + 1);
+                        } else {
+                            f.value.clear();
+                        }
                     }
                     *error = None;
                     self.modal = Some(modal);

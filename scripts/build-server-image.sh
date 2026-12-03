@@ -124,6 +124,7 @@ mkdir -p "$MNT/usr/share/omarchy/bin" \
   "$MNT/usr/share/omarchy/lib/server" \
   "$MNT/usr/share/omarchy/install/server/roles" \
   "$MNT/usr/share/omarchy/default" \
+  "$MNT/usr/share/omarchy/scripts" \
   "$MNT/usr/lib/omarchy/server" \
   "$MNT/usr/lib/initcpio/install" \
   "$MNT/etc/sysusers.d" \
@@ -200,6 +201,8 @@ install -m 0644 "$REPO/initcpio/install/omarchy-device-lockdown" "$MNT/usr/lib/i
 install -m 0644 "$REPO/initcpio/install/omarchy-server-slim" "$MNT/usr/lib/initcpio/install/omarchy-server-slim"
 
 cp -a "$REPO/install/"* "$MNT/usr/share/omarchy/install/"
+install -m 0644 "$REPO/UPSTREAM.json" "$MNT/usr/share/omarchy/UPSTREAM.json"
+install -m 0755 "$REPO/scripts/sync-upstream-omarchy.py" "$MNT/usr/share/omarchy/scripts/sync-upstream-omarchy.py"
 install -m 0644 "$REPO/default/sysusers.d/omarchy-server.conf" "$MNT/etc/sysusers.d/omarchy-server.conf"
 install -m 0644 "$REPO/default/tmpfiles.d/omarchy-server.conf" "$MNT/etc/tmpfiles.d/omarchy-server.conf"
 install -m 0644 "$REPO/default/udev/90-omarchy-server-devices.rules" "$MNT/etc/udev/rules.d/90-omarchy-server-devices.rules"

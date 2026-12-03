@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -151,7 +152,8 @@ int main(int argc, char **argv) {
         "--unshare-all", "--die-with-parent", "--new-session", "--"
     };
 
-    int hide_accounts = (access("/data/agent-accounts", F_OK) == 0);
+    struct stat st;
+    int hide_accounts = (lstat("/data/agent-accounts", &st) == 0);
     size_t nhead = sizeof(head_args) / sizeof(head_args[0]);
     size_t ntail = sizeof(tail_args) / sizeof(tail_args[0]);
     size_t ncmd = (size_t)(argc - idx);

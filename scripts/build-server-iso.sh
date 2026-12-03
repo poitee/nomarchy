@@ -159,10 +159,12 @@ EOF
 
 # Bundle Nomarchy Server payload and installer CLI into live environment
 SHARE_DST="$PROFILE_DIR/airootfs/usr/share/nomarchy"
-mkdir -p "$SHARE_DST" "$PROFILE_DIR/airootfs/usr/local/bin"
+mkdir -p "$SHARE_DST" "$SHARE_DST/scripts" "$PROFILE_DIR/airootfs/usr/local/bin"
 for dir in bin boot default etc initcpio install lib; do
   cp -a "$REPO/$dir" "$SHARE_DST/$dir"
 done
+install -m 0644 "$REPO/UPSTREAM.json" "$SHARE_DST/UPSTREAM.json"
+install -m 0755 "$REPO/scripts/sync-upstream-omarchy.py" "$SHARE_DST/scripts/sync-upstream-omarchy.py"
 find "$SHARE_DST" -type d -name '__pycache__' -prune -exec rm -rf {} +
 
 # Pre-build and bundle the stripped Rust/Ratatui `nomarchy` management TUI (installed to target disk by nomarchy-install)

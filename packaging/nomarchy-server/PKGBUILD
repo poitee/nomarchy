@@ -11,6 +11,7 @@ depends=(
   'bubblewrap'
   'caddy'
   'git'
+  'jq'
   'nftables'
   'python'
   'socat'

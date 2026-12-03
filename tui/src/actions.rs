@@ -310,12 +310,12 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 return prepare_action(ActionId::InstallPackageForm, host);
             }
             let script = s(
-                "pkgs=$(pacman -Slq | sort -u | fzf --multi --height=100% --border \
+                "mapfile -t pkg_arr < <(pacman -Slq | sort -u | fzf --multi --height=100% --border \
                    --header='Official Arch/Omarchy Repos · Tab=multi-select · Enter=install · Esc=cancel' \
-                   --preview='pacman -Sii {1} 2>/dev/null' --preview-window=right:55%:wrap); \
-                 if [ -n \"$pkgs\" ]; then \
-                   echo \"Installing: $pkgs\"; \
-                   sudo pacman -S --needed $pkgs; \
+                   --preview='pacman -Sii {1} 2>/dev/null' --preview-window=right:55%:wrap || true); \
+                 if (( ${#pkg_arr[@]} > 0 )); then \
+                   printf 'Installing: %s\\n' \"${pkg_arr[*]}\"; \
+                   sudo pacman -S --needed \"${pkg_arr[@]}\"; \
                    echo; read -rp 'Press Enter to return to Nomarchy...' _; \
                  fi",
             );
@@ -337,12 +337,12 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 ));
             }
             let script = s(
-                "pkgs=$(yay -Slqa 2>/dev/null | sort -u | fzf --multi --height=100% --border \
+                "mapfile -t pkg_arr < <(yay -Slqa 2>/dev/null | sort -u | fzf --multi --height=100% --border \
                    --header='AUR Packages · Tab=multi-select · Enter=install · Esc=cancel' \
-                   --preview='yay -Sii {1} 2>/dev/null' --preview-window=right:55%:wrap); \
-                 if [ -n \"$pkgs\" ]; then \
-                   echo \"Installing from AUR: $pkgs\"; \
-                   yay -S --needed $pkgs; \
+                   --preview='yay -Sii {1} 2>/dev/null' --preview-window=right:55%:wrap || true); \
+                 if (( ${#pkg_arr[@]} > 0 )); then \
+                   printf 'Installing from AUR: %s\\n' \"${pkg_arr[*]}\"; \
+                   yay -S --needed \"${pkg_arr[@]}\"; \
                    echo; read -rp 'Press Enter to return to Nomarchy...' _; \
                  fi",
             );
@@ -361,12 +361,12 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 ));
             }
             let script = s(
-                "pkgs=$(pacman -Qqe | sort | fzf --multi --height=100% --border \
+                "mapfile -t pkg_arr < <(pacman -Qqe | sort | fzf --multi --height=100% --border \
                    --header='Explicitly Installed Packages · Tab=multi-select · Enter=remove (-Rns) · Esc=cancel' \
-                   --preview='pacman -Qi {1} 2>/dev/null' --preview-window=right:55%:wrap); \
-                 if [ -n \"$pkgs\" ]; then \
-                   echo \"Removing: $pkgs\"; \
-                   sudo pacman -Rns $pkgs; \
+                   --preview='pacman -Qi {1} 2>/dev/null' --preview-window=right:55%:wrap || true); \
+                 if (( ${#pkg_arr[@]} > 0 )); then \
+                   printf 'Removing: %s\\n' \"${pkg_arr[*]}\"; \
+                   sudo pacman -Rns \"${pkg_arr[@]}\"; \
                    echo; read -rp 'Press Enter to return to Nomarchy...' _; \
                  fi",
             );
@@ -432,14 +432,14 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             help: "Uses lib/server/alpm-plan (libalpm) to dry-run exact add/remove JSON.".into(),
             fields: vec![
                 FormField {
-                    label: "Add packages (csv)".into(),
-                    value: String::new(),
-                    placeholder: "nvtop,amdgpu_top".into(),
+                    label: "Mode (sysupgrade/sync)".into(),
+                    value: s("sysupgrade"),
+                    placeholder: "sysupgrade or sync".into(),
                 },
                 FormField {
-                    label: "Remove packages (csv)".into(),
+                    label: "Targets (optional)".into(),
                     value: String::new(),
-                    placeholder: "(optional)".into(),
+                    placeholder: "nvtop amdgpu_top (required for sync)".into(),
                 },
             ],
         },
@@ -521,11 +521,11 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                     s("echo '=== Pruning pacman cache (keeping latest 2 versions) ==='; \
                        if command -v paccache >/dev/null 2>&1; then sudo paccache -rk2; else echo 'paccache not installed'; fi; \
                        echo; echo '=== Orphaned Packages (pacman -Qtdq) ==='; \
-                       orphans=$(pacman -Qtdq 2>/dev/null || true); \
-                       if [ -n \"$orphans\" ]; then \
-                         echo \"$orphans\"; \
+                       mapfile -t orphan_arr < <(pacman -Qtdq 2>/dev/null || true); \
+                       if (( ${#orphan_arr[@]} > 0 )); then \
+                         printf '%s\\n' \"${orphan_arr[@]}\"; \
                          echo; read -rp 'Remove these orphans now? [y/N] ' ans; \
-                         if [[ $ans =~ ^[Yy]$ ]]; then sudo pacman -Rns $orphans; fi; \
+                         if [[ $ans =~ ^[Yy]$ ]]; then sudo pacman -Rns \"${orphan_arr[@]}\"; fi; \
                        else \
                          echo 'No orphaned packages found.'; \
                        fi; \
@@ -679,8 +679,13 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
         ActionId::InstallLocalAi => {
             let script = s(
                 "set -e; \
-                 TARGET=\"${OMARCHY_LOCAL_AI_DIR:-/data/local-ai/omarchy-local-ai}\"; \
-                 if [ ! -w /data ] && [ ! -d /data/local-ai ]; then TARGET=\"$HOME/.local/share/omarchy-local-ai\"; fi; \
+                 if [ -n \"${OMARCHY_LOCAL_AI_DIR:-}\" ]; then \
+                   TARGET=\"$OMARCHY_LOCAL_AI_DIR\"; \
+                 elif { [ -d /data/local-ai ] && [ -w /data/local-ai ]; } || { [ ! -e /data/local-ai ] && [ -d /data ] && [ -w /data ]; }; then \
+                   TARGET=\"/data/local-ai/omarchy-local-ai\"; \
+                 else \
+                   TARGET=\"$HOME/.local/share/omarchy-local-ai\"; \
+                 fi; \
                  mkdir -p \"$(dirname \"$TARGET\")\"; \
                  echo \"=== 0xSero/omarchy-local-ai -> $TARGET ===\"; \
                  if [ -d \"$TARGET/.git\" ]; then \
@@ -734,8 +739,13 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
         ActionId::InstallHarnessBridge => {
             let script = s(
                 "set -e; \
-                 TARGET=\"${OMARCHY_HARNESS_BRIDGE_DIR:-/data/local-ai/harness-bridge}\"; \
-                 if [ ! -w /data ] && [ ! -d /data/local-ai ]; then TARGET=\"$HOME/.local/share/harness-bridge\"; fi; \
+                 if [ -n \"${OMARCHY_HARNESS_BRIDGE_DIR:-}\" ]; then \
+                   TARGET=\"$OMARCHY_HARNESS_BRIDGE_DIR\"; \
+                 elif { [ -d /data/local-ai ] && [ -w /data/local-ai ]; } || { [ ! -e /data/local-ai ] && [ -d /data ] && [ -w /data ]; }; then \
+                   TARGET=\"/data/local-ai/harness-bridge\"; \
+                 else \
+                   TARGET=\"$HOME/.local/share/harness-bridge\"; \
+                 fi; \
                  mkdir -p \"$(dirname \"$TARGET\")\"; \
                  echo \"=== 0xSero/harness-bridge -> $TARGET ===\"; \
                  if [ -d \"$TARGET/.git\" ]; then \
@@ -1092,15 +1102,31 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 "lib/server/omarchy-sandbox-run.sh",
                 "omarchy-sandbox-run",
             );
+            let q_sb = sh_quote(&sandbox);
             let script = format!(
-                "WS=\"${{OMARCHY_WORKSPACES_DIR:-/data/workspaces}}\"; \
-                 [ -d \"$WS\" ] || WS=\"$PWD\"; \
-                 echo \"Sandbox launcher: {}\"; \
-                 echo \"Workspace mount:  $WS\"; \
+                "set -euo pipefail; \
+                 SMOKE=$(mktemp -d /tmp/nomarchy-sandbox-smoke.XXXXXX); \
+                 trap 'rm -rf \"$SMOKE\"' EXIT; \
+                 echo \"Sandbox launcher: {raw}\"; \
                  echo; \
-                 {} --net none --workspace \"$WS\" -- sh -c 'echo \"[SANDBOX OK] uid=$(id -u) pwd=$(pwd)\"; ls -ld /data/agent-accounts 2>&1 || true'",
-                sandbox,
-                sh_quote(&sandbox)
+                 echo \"=== 1. Positive Isolation Check (--net none --workspace $SMOKE) ===\"; \
+                 {q_sb} --net none --workspace \"$SMOKE\" -- sh -c \
+                   'echo \"[PASS] uid=$(id -u) writable=$(touch \"$1/ok\" && echo yes)\"; \
+                    if ls /data/agent-accounts >/dev/null 2>&1; then \
+                      echo \"[WARN] /data/agent-accounts readable!\"; exit 1; \
+                    else \
+                      echo \"[PASS] /data/agent-accounts shielded (0000)\"; \
+                    fi' _ \"$SMOKE\"; \
+                 echo; \
+                 echo \"=== 2. Negative Policy Check (--workspace /etc must be rejected) ===\"; \
+                 if {q_sb} --net none --workspace /etc -- true 2>&1; then \
+                   echo \"[FAIL] /etc workspace was NOT rejected!\"; \
+                   exit 1; \
+                 else \
+                   echo \"[PASS] /etc workspace rejected as expected\"; \
+                 fi",
+                raw = sandbox,
+                q_sb = q_sb
             );
             ActionOutcome::RunCommand(CommandSpec::captured(
                 "Sandbox Smoke Test (--net none)",
@@ -1708,25 +1734,27 @@ pub fn submit_form(kind: &FormKind, fields: &[FormField]) -> Result<ActionOutcom
         }
 
         FormKind::AlpmPlan => {
-            let add_raw = fields[0].value.trim();
-            let rem_raw = fields[1].value.trim();
-            if add_raw.is_empty() && rem_raw.is_empty() {
-                return Err("Specify at least one package to add or remove.".into());
+            let mode = fields[0].value.trim().to_lowercase();
+            let targets_raw = fields[1].value.trim();
+            if mode != "sysupgrade" && mode != "sync" {
+                return Err("Mode must be 'sysupgrade' or 'sync'.".into());
+            }
+            let targets: Vec<String> = targets_raw
+                .split([',', ' ', '\t'])
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(String::from)
+                .collect();
+            if mode == "sync" && targets.is_empty() {
+                return Err("Provide at least one target package for sync mode.".into());
             }
             let planner = resolve_tool(
                 &["/usr/share/omarchy/lib/server/alpm-plan"],
                 "lib/server/alpm-plan",
                 "alpm-plan",
             );
-            let mut args = Vec::new();
-            for p in add_raw.split(',').map(str::trim).filter(|x| !x.is_empty()) {
-                args.push(s("--add"));
-                args.push(p.to_string());
-            }
-            for p in rem_raw.split(',').map(str::trim).filter(|x| !x.is_empty()) {
-                args.push(s("--remove"));
-                args.push(p.to_string());
-            }
+            let mut args = vec![s("--mode"), mode, s("--needed")];
+            args.extend(targets);
             Ok(ActionOutcome::RunCommand(CommandSpec::captured(
                 "ALPM Transaction Plan",
                 planner,
@@ -1758,11 +1786,29 @@ pub fn submit_form(kind: &FormKind, fields: &[FormField]) -> Result<ActionOutcom
                 if url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
                     return Err("Remote AI URL must start with http:// or https://".into());
                 }
+                if url.chars().any(|c| {
+                    c.is_whitespace()
+                        || matches!(c, '\'' | '"' | ';' | '&' | '|' | '$' | '`' | '\\' | '\n' | '\r')
+                }) {
+                    return Err(
+                        "Remote AI URL contains invalid whitespace or shell metacharacters.".into(),
+                    );
+                }
                 let insecure = if allow_http == "1" { "1" } else { "0" };
+                if insecure != "1" && !url.starts_with("https://") {
+                    return Err("HTTPS URL required unless Allow HTTP is set to 1.".into());
+                }
                 let script = format!(
-                    "mkdir -p /etc/omarchy-egress && \
-                     printf 'OMARCHY_EGRESS_ALLOW_INSECURE_HTTP={}\\nOMARCHY_EGRESS_REMOTE_AI_URL=%s\\n' {} > /etc/omarchy-egress/worker.env && \
-                     chmod 0644 /etc/omarchy-egress/worker.env && \
+                    "set -euo pipefail; \
+                     mkdir -p /etc/omarchy-egress && \
+                     tmp=$(mktemp /etc/omarchy-egress/.worker.env.XXXXXX) && \
+                     trap 'rm -f \"$tmp\"' EXIT && \
+                     printf 'OMARCHY_EGRESS_ALLOW_INSECURE_HTTP={}\\nOMARCHY_EGRESS_REMOTE_AI_URL=%s\\n' {} > \"$tmp\" && \
+                     (set -a; source \"$tmp\"; set +a; \
+                      export OMARCHY_EGRESS_REMOTE_WORKER_TOKEN=\"${{OMARCHY_EGRESS_REMOTE_WORKER_TOKEN:-validation-placeholder}}\"; \
+                      caddy validate --config /etc/omarchy-egress/Caddyfile.worker) && \
+                     chmod 0644 \"$tmp\" && \
+                     mv -f \"$tmp\" /etc/omarchy-egress/worker.env && \
                      systemctl restart omarchy-egress-caddy.service && \
                      cat /etc/omarchy-egress/worker.env",
                     insecure,
@@ -1774,7 +1820,7 @@ pub fn submit_form(kind: &FormKind, fields: &[FormField]) -> Result<ActionOutcom
                         format!("Remote AI URL: {}", url),
                         format!("Allow HTTP:    {}", insecure),
                         String::new(),
-                        "Writes /etc/omarchy-egress/worker.env and restarts omarchy-egress-caddy.".into(),
+                        "Validates Caddyfile.worker against staging env first, writes /etc/omarchy-egress/worker.env atomically, and restarts omarchy-egress-caddy.".into(),
                     ],
                     spec: CommandSpec::captured("Configure Egress (worker)", "bash", vec![s("-c"), script])
                         .with_sudo()
@@ -1982,18 +2028,23 @@ pub fn submit_checklist(
                 "omarchy-server-calc-limits",
             );
             let script = format!(
-                "printf '%s\\n' {} > /etc/omarchy-server-roles && chmod 0644 /etc/omarchy-server-roles && \
-                 {} --roles {} --apply --json && systemctl daemon-reload",
-                sh_quote(&roles_csv),
-                sh_quote(&calc),
-                sh_quote(&roles_csv)
+                "{calc} --roles {roles} --json >/dev/null && \
+                 tmp=$(mktemp /etc/.omarchy-server-roles.XXXXXX) && \
+                 trap 'rm -f \"$tmp\"' EXIT && \
+                 printf '%s\\n' {roles} > \"$tmp\" && \
+                 chmod 0644 \"$tmp\" && \
+                 mv -f \"$tmp\" /etc/omarchy-server-roles && \
+                 {calc} --roles {roles} --apply --json && \
+                 systemctl daemon-reload",
+                calc = sh_quote(&calc),
+                roles = sh_quote(&roles_csv)
             );
             Ok(ActionOutcome::Confirm {
                 title: "Apply Server Roles & Recalculate Slices".into(),
                 body: vec![
                     format!("New /etc/omarchy-server-roles: {}", roles_csv),
                     String::new(),
-                    "Writes /etc/omarchy-server-roles, recalculates cgroup v2 slice drop-ins, and reloads systemd.".into(),
+                    "Validates limits first, writes /etc/omarchy-server-roles atomically, applies slice drop-ins, and reloads systemd.".into(),
                 ],
                 spec: CommandSpec::captured("Update Server Roles", "bash", vec![s("-c"), script])
                     .with_sudo()
@@ -2216,24 +2267,29 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
             let (cname, run_args) = match selected_id {
                 "postgres" => (
                     "nomarchy-db-postgres",
-                    "run -d --name nomarchy-db-postgres --restart unless-stopped -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres -v /data/databases/postgres:/var/lib/postgresql/data postgres:17-alpine",
+                    "run -d --name nomarchy-db-postgres --restart unless-stopped -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres -v \"$DB_ROOT/postgres:/var/lib/postgresql/data\" postgres:17-alpine",
                 ),
                 "redis" => (
                     "nomarchy-db-valkey",
-                    "run -d --name nomarchy-db-valkey --restart unless-stopped -p 127.0.0.1:6379:6379 -v /data/databases/valkey:/data valkey/valkey:8-alpine",
+                    "run -d --name nomarchy-db-valkey --restart unless-stopped -p 127.0.0.1:6379:6379 -v \"$DB_ROOT/valkey:/data\" valkey/valkey:8-alpine",
                 ),
                 "mariadb" => (
                     "nomarchy-db-mariadb",
-                    "run -d --name nomarchy-db-mariadb --restart unless-stopped -p 127.0.0.1:3306:3306 -e MARIADB_ROOT_PASSWORD=mariadb -v /data/databases/mariadb:/var/lib/mysql mariadb:11",
+                    "run -d --name nomarchy-db-mariadb --restart unless-stopped -p 127.0.0.1:3306:3306 -e MARIADB_ROOT_PASSWORD=mariadb -v \"$DB_ROOT/mariadb:/var/lib/mysql\" mariadb:11",
                 ),
                 "qdrant" => (
                     "nomarchy-db-qdrant",
-                    "run -d --name nomarchy-db-qdrant --restart unless-stopped -p 127.0.0.1:6333:6333 -v /data/databases/qdrant:/qdrant/storage qdrant/qdrant:latest",
+                    "run -d --name nomarchy-db-qdrant --restart unless-stopped -p 127.0.0.1:6333:6333 -v \"$DB_ROOT/qdrant:/qdrant/storage\" qdrant/qdrant:latest",
                 ),
                 _ => return None,
             };
             let cmd = format!(
-                "mkdir -p /data/databases/{sub} 2>/dev/null || true; \
+                "if {{ [ -d /data/databases ] && [ -w /data/databases ]; }} || {{ [ ! -e /data/databases ] && [ -d /data ] && [ -w /data ]; }}; then \
+                   DB_ROOT=/data/databases; \
+                 else \
+                   DB_ROOT=\"$HOME/.local/share/nomarchy/databases\"; \
+                 fi; \
+                 mkdir -p \"$DB_ROOT/{sub}\"; \
                  if {rt} ps -a --format '{{{{.Names}}}}' | grep -qx {cname}; then \
                    {rt} start {cname}; \
                  else \
@@ -2344,15 +2400,25 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
             "require-pw" => Some(ActionOutcome::Confirm {
                 title: "Require Password for %wheel Sudo".into(),
                 body: vec![
-                    "Writes `%wheel ALL=(ALL:ALL) ALL` to /etc/sudoers.d/10-wheel.".into(),
-                    "Make sure your admin user has a password set before revoking NOPASSWD!".into(),
+                    "Writes `%wheel ALL=(ALL:ALL) ALL` atomically after `visudo -cf`.".into(),
+                    "Refuses if the current user's login password is locked (L/NP).".into(),
                 ],
                 spec: CommandSpec::captured(
                     "Require Sudo Password",
                     "bash",
                     vec![
                         s("-c"),
-                        s("printf '%%wheel ALL=(ALL:ALL) ALL\\n' > /etc/sudoers.d/10-wheel && chmod 0440 /etc/sudoers.d/10-wheel && visudo -cf /etc/sudoers.d/10-wheel"),
+                        s("set -euo pipefail; \
+                           pw_stat=$(passwd -S \"${SUDO_USER:-$USER}\" 2>/dev/null | awk '{print $2}'); \
+                           if [[ $pw_stat == \"L\" || $pw_stat == \"NP\" || -z $pw_stat ]]; then \
+                             echo \"E_SUDO_LOCKED_PW: Refusing to disable NOPASSWD while user password is locked (${pw_stat:-unknown}). Set a password first via 'Change current user's login/sudo password'.\" >&2; \
+                             exit 1; \
+                           fi; \
+                           tmp=$(mktemp /etc/sudoers.d/.10-wheel.XXXXXX); \
+                           trap 'rm -f \"$tmp\"' EXIT; \
+                           printf '%%wheel ALL=(ALL:ALL) ALL\\n' > \"$tmp\"; \
+                           chmod 0440 \"$tmp\"; \
+                           visudo -cf \"$tmp\" && mv -f \"$tmp\" /etc/sudoers.d/10-wheel"),
                     ],
                 )
                 .with_sudo()
@@ -2361,14 +2427,19 @@ pub fn submit_picker(kind: &PickerKind, selected_id: &str) -> Option<ActionOutco
             "nopasswd" => Some(ActionOutcome::Confirm {
                 title: "Enable Passwordless %wheel Sudo".into(),
                 body: vec![
-                    "Writes `%wheel ALL=(ALL:ALL) NOPASSWD: ALL` to /etc/sudoers.d/10-wheel.".into(),
+                    "Writes `%wheel ALL=(ALL:ALL) NOPASSWD: ALL` atomically after `visudo -cf`.".into(),
                 ],
                 spec: CommandSpec::captured(
                     "Enable NOPASSWD Sudo",
                     "bash",
                     vec![
                         s("-c"),
-                        s("printf '%%wheel ALL=(ALL:ALL) NOPASSWD: ALL\\n' > /etc/sudoers.d/10-wheel && chmod 0440 /etc/sudoers.d/10-wheel && visudo -cf /etc/sudoers.d/10-wheel"),
+                        s("set -euo pipefail; \
+                           tmp=$(mktemp /etc/sudoers.d/.10-wheel.XXXXXX); \
+                           trap 'rm -f \"$tmp\"' EXIT; \
+                           printf '%%wheel ALL=(ALL:ALL) NOPASSWD: ALL\\n' > \"$tmp\"; \
+                           chmod 0440 \"$tmp\"; \
+                           visudo -cf \"$tmp\" && mv -f \"$tmp\" /etc/sudoers.d/10-wheel"),
                     ],
                 )
                 .with_sudo()

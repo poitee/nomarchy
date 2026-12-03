@@ -39,6 +39,31 @@ pub fn render(frame: &mut Frame, app: &App) {
     if let Some(modal) = &app.modal {
         render_modal(frame, app, pal, modal, area);
     }
+
+    if let Some(label) = &app.busy_label {
+        render_busy(frame, app, pal, label, area);
+    }
+}
+
+fn render_busy(frame: &mut Frame, app: &App, pal: Palette, label: &str, area: Rect) {
+    let popup = centered_rect(58, 22, area);
+    frame.render_widget(Clear, popup);
+    let lines = vec![
+        Line::raw(""),
+        Line::from(Span::styled(
+            format!("  Running: {}", label),
+            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+        )),
+        Line::raw(""),
+        Line::from(Span::styled(
+            "  Please wait (60s timeout)...",
+            Style::default().fg(pal.subtext),
+        )),
+    ];
+    let para = Paragraph::new(lines)
+        .block(block_style(app, pal, "Executing Command", true))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(para, popup);
 }
 
 fn block_style(app: &App, pal: Palette, title: impl Into<String>, focused: bool) -> Block<'static> {
@@ -1172,7 +1197,7 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
                 lines.push(Line::raw(""));
             }
             lines.push(Line::from(Span::styled(
-                " Tab/↑↓ Switch Field   Enter Next/Submit   Esc Cancel",
+                " Tab/↑↓ Switch   Enter Next/Submit   Ctrl+U Clear   Esc Cancel",
                 Style::default().fg(pal.muted),
             )));
 
@@ -1191,65 +1216,105 @@ fn render_modal(frame: &mut Frame, app: &App, pal: Palette, modal: &Modal, area:
             error,
             ..
         } => {
-            let popup = centered_rect(76, 72, area);
+            let popup = centered_rect(78, 76, area);
             frame.render_widget(Clear, popup);
-            let mut lines = vec![
-                Line::from(Span::styled(help.clone(), Style::default().fg(pal.subtext))),
-                Line::raw(""),
-            ];
-            for (i, opt) in options.iter().enumerate() {
-                let is_sel = i == *selected;
-                let box_str = if *single_select {
-                    if opt.checked { "(●)" } else { "( )" }
-                } else if opt.checked {
-                    "[✓]"
-                } else {
-                    "[ ]"
-                };
-                let row_style = if is_sel {
-                    Style::default()
-                        .bg(pal.sel_bg)
-                        .fg(pal.text)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(pal.text)
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        if is_sel {
-                            if app.ascii { " > " } else { " » " }
-                        } else {
-                            "   "
-                        },
-                        Style::default().fg(pal.accent),
-                    ),
-                    Span::styled(
-                        format!("{} ", box_str),
-                        Style::default().fg(if opt.checked { pal.ok } else { pal.muted }),
-                    ),
-                    Span::styled(opt.label.clone(), row_style),
-                ]));
-                lines.push(Line::from(Span::styled(
-                    format!("       {}", opt.detail),
-                    Style::default().fg(pal.muted),
-                )));
+            frame.render_widget(block_style(app, pal, title.clone(), true), popup);
+
+            let constraints = if error.is_some() {
+                vec![
+                    Constraint::Length(2),
+                    Constraint::Min(4),
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                ]
+            } else {
+                vec![
+                    Constraint::Length(2),
+                    Constraint::Min(4),
+                    Constraint::Length(1),
+                ]
+            };
+            let inner = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints(constraints)
+                .margin(1)
+                .split(popup);
+
+            frame.render_widget(
+                Paragraph::new(help.clone())
+                    .style(Style::default().fg(pal.subtext))
+                    .wrap(Wrap { trim: false }),
+                inner[0],
+            );
+
+            let items: Vec<ListItem> = options
+                .iter()
+                .enumerate()
+                .map(|(i, opt)| {
+                    let is_sel = i == *selected;
+                    let box_str = if *single_select {
+                        if opt.checked { "(●)" } else { "( )" }
+                    } else if opt.checked {
+                        "[✓]"
+                    } else {
+                        "[ ]"
+                    };
+                    let row_style = if is_sel {
+                        Style::default().fg(pal.text).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(pal.text)
+                    };
+                    let line1 = Line::from(vec![
+                        Span::styled(
+                            if is_sel {
+                                if app.ascii { " > " } else { " » " }
+                            } else {
+                                "   "
+                            },
+                            Style::default().fg(pal.accent),
+                        ),
+                        Span::styled(
+                            format!("{} ", box_str),
+                            Style::default().fg(if opt.checked { pal.ok } else { pal.muted }),
+                        ),
+                        Span::styled(opt.label.clone(), row_style),
+                    ]);
+                    let line2 = Line::from(Span::styled(
+                        format!("       {}", opt.detail),
+                        Style::default().fg(pal.muted),
+                    ));
+                    ListItem::new(vec![line1, line2])
+                })
+                .collect();
+
+            let mut st = ListState::default();
+            if !options.is_empty() {
+                st.select(Some((*selected).min(options.len() - 1)));
             }
+            frame.render_stateful_widget(
+                List::new(items).highlight_style(Style::default().bg(pal.sel_bg)),
+                inner[1],
+                &mut st,
+            );
+
             if let Some(err) = error {
-                lines.push(Line::raw(""));
-                lines.push(Line::from(Span::styled(
-                    format!(" Error: {}", err),
-                    Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
-                )));
+                frame.render_widget(
+                    Paragraph::new(format!(" Error: {}", err))
+                        .style(Style::default().fg(pal.err).add_modifier(Modifier::BOLD)),
+                    inner[2],
+                );
+                frame.render_widget(
+                    Paragraph::new(" ↑↓/jk Move   Space Toggle   Enter Continue   Esc Cancel")
+                        .style(Style::default().fg(pal.muted)),
+                    inner[3],
+                );
+            } else {
+                frame.render_widget(
+                    Paragraph::new(" ↑↓/jk Move   Space Toggle   Enter Continue   Esc Cancel")
+                        .style(Style::default().fg(pal.muted)),
+                    inner[2],
+                );
             }
-            lines.push(Line::raw(""));
-            lines.push(Line::from(Span::styled(
-                " ↑↓/jk Move   Space Toggle   Enter Continue   Esc Cancel",
-                Style::default().fg(pal.muted),
-            )));
-            let para = Paragraph::new(lines)
-                .block(block_style(app, pal, title.clone(), true))
-                .wrap(Wrap { trim: false });
-            frame.render_widget(para, popup);
         }
 
         Modal::Picker {

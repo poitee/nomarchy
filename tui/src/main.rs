@@ -164,7 +164,10 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) ->
                     true
                 };
                 if can_run {
+                    app.busy_label = Some(spec.title.clone());
+                    terminal.draw(|f| ui::render(f, app))?;
                     let output = run_captured(&spec);
+                    app.busy_label = None;
                     if spec.mutating {
                         app.refresh_host();
                     }
@@ -209,6 +212,13 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
+
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        prev_hook(info);
+    }));
 
     let mut terminal = setup_terminal()?;
     let mut app = App::new(args.demo, args.read_only, args.ascii, args.start_perf);
@@ -314,6 +324,178 @@ mod tests {
         let (msg, is_err) = app.toast.as_ref().unwrap();
         assert!(*is_err);
         assert!(msg.contains("read-only"));
+    }
+
+    #[test]
+    fn alpm_plan_form_builds_valid_mode_and_targets() {
+        use actions::{ActionOutcome, FormField, FormKind, submit_form};
+
+        let make_fields = |mode: &str, targets: &str| {
+            vec![
+                FormField {
+                    label: "Mode".into(),
+                    value: mode.into(),
+                    placeholder: String::new(),
+                },
+                FormField {
+                    label: "Targets".into(),
+                    value: targets.into(),
+                    placeholder: String::new(),
+                },
+            ]
+        };
+
+        let res_up = submit_form(&FormKind::AlpmPlan, &make_fields("sysupgrade", "")).unwrap();
+        match res_up {
+            ActionOutcome::RunCommand(spec) => {
+                assert_eq!(spec.args, vec!["--mode", "sysupgrade", "--needed"]);
+            }
+            other => panic!("unexpected outcome: {:?}", other),
+        }
+
+        let res_sync =
+            submit_form(&FormKind::AlpmPlan, &make_fields("sync", "nvtop, amdgpu_top")).unwrap();
+        match res_sync {
+            ActionOutcome::RunCommand(spec) => {
+                assert_eq!(
+                    spec.args,
+                    vec!["--mode", "sync", "--needed", "nvtop", "amdgpu_top"]
+                );
+            }
+            other => panic!("unexpected outcome: {:?}", other),
+        }
+
+        assert!(submit_form(&FormKind::AlpmPlan, &make_fields("sync", "")).is_err());
+        assert!(submit_form(&FormKind::AlpmPlan, &make_fields("bogus", "nvtop")).is_err());
+    }
+
+    #[test]
+    fn sandbox_smoke_test_uses_mktemp_subdir_and_negative_etc_check() {
+        use actions::{ActionOutcome, prepare_action};
+
+        let outcome = prepare_action(menu::ActionId::SandboxSmokeTest, &system::HostSnapshot::demo());
+        match outcome {
+            ActionOutcome::RunCommand(spec) => {
+                let script = spec.args.join(" ");
+                assert!(script.contains("mktemp -d /tmp/nomarchy-sandbox-smoke.XXXXXX"));
+                assert!(script.contains("--net none --workspace \"$SMOKE\""));
+                assert!(script.contains("--net none --workspace /etc"));
+                assert!(!script.contains("--workspace \"$WS\""));
+            }
+            other => panic!("unexpected outcome: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn formats_systemd_cpu_quota_cleanly() {
+        assert_eq!(system::format_cpu_quota("15.300000s"), "1530%");
+        assert_eq!(system::format_cpu_quota("500ms"), "50%");
+        assert_eq!(system::format_cpu_quota("1min 30s"), "9000%");
+        assert_eq!(system::format_cpu_quota("infinity"), "—");
+        assert_eq!(system::format_cpu_quota(""), "—");
+    }
+
+    #[test]
+    fn checklist_scrolls_cleanly_on_narrow_80x24_terminal() {
+        let mut app = App::new(true, false, true, false);
+        app.trigger_action(menu::ActionId::InstallDevRuntimes);
+        assert!(matches!(app.modal, Some(app::Modal::Checklist { .. })));
+        for _ in 0..9 {
+            app.handle_key(key(KeyCode::Down));
+        }
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| ui::render(f, &app)).unwrap();
+        let txt = buffer_text(&term);
+        assert!(txt.contains("Java (Temurin)"));
+        assert!(txt.contains("Esc Cancel"));
+    }
+
+    #[test]
+    fn egress_form_rejects_http_when_insecure_disabled() {
+        use actions::{ActionOutcome, FormField, FormKind, submit_form};
+
+        let fields = |url: &str, allow: &str| {
+            vec![
+                FormField {
+                    label: "Mode".into(),
+                    value: "worker".into(),
+                    placeholder: String::new(),
+                },
+                FormField {
+                    label: "URL".into(),
+                    value: url.into(),
+                    placeholder: String::new(),
+                },
+                FormField {
+                    label: "Allow HTTP".into(),
+                    value: allow.into(),
+                    placeholder: String::new(),
+                },
+            ]
+        };
+
+        assert!(submit_form(&FormKind::ConfigureEgress, &fields("http://127.0.0.1:18400", "0")).is_err());
+        assert!(submit_form(&FormKind::ConfigureEgress, &fields("https://ai.example.com;id", "0")).is_err());
+        assert!(submit_form(&FormKind::ConfigureEgress, &fields("https://ai.example.com bad", "0")).is_err());
+        let ok = submit_form(&FormKind::ConfigureEgress, &fields("http://127.0.0.1:18400", "1")).unwrap();
+        assert!(matches!(ok, ActionOutcome::Confirm { .. }));
+        match submit_form(&FormKind::ConfigureEgress, &fields("https://ai.example.com:8443", "0")).unwrap() {
+            ActionOutcome::Confirm { spec, .. } => {
+                let script = spec.args.join(" ");
+                let val_pos = script.find("caddy validate").expect("missing caddy validate");
+                let mv_pos = script.find("mv -f").expect("missing mv -f");
+                assert!(val_pos < mv_pos, "expected caddy validate before mv -f in: {}", script);
+            }
+            other => panic!("unexpected outcome: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn exec_timeout_returns_promptly_even_with_grandchild() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        let out = system::run_cmd_timeout(
+            "sh",
+            &["-c", "(sleep 3) & sleep 3"],
+            Duration::from_millis(120),
+        );
+        let elapsed = t0.elapsed();
+        assert!(out.is_none());
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "expected prompt timeout even with grandchild holding FDs, took {:?}",
+            elapsed
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_live_probe_host() {
+        let mut times_ms = Vec::new();
+        let mut snap = None;
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            let s = system::probe_host();
+            times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            snap = Some(s);
+        }
+        let mut s = snap.unwrap();
+        let t_fast = Instant::now();
+        s.refresh_fast_metrics();
+        let fast_ms = t_fast.elapsed().as_secs_f64() * 1000.0;
+        times_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median = times_ms[times_ms.len() / 2];
+        println!(
+            "PROBE_HOST_BENCH median={:.2}ms min={:.2}ms max={:.2}ms fast_refresh={:.3}ms svcs={} running={} slices={}",
+            median,
+            times_ms[0],
+            times_ms[times_ms.len() - 1],
+            fast_ms,
+            s.services.len(),
+            s.running_services,
+            s.slices.len()
+        );
+        assert!(median < 150.0, "expected probe_host median < 150ms, got {:.2}ms", median);
     }
 
     fn color_to_css(c: ratatui::style::Color, is_bg: bool) -> String {

@@ -1,9 +1,11 @@
 use serde::Deserialize;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -145,6 +147,45 @@ impl HostSnapshot {
             format!("{}h {}m", hours, mins)
         } else {
             format!("{}m", mins)
+        }
+    }
+
+    pub fn refresh_fast_metrics(&mut self) {
+        if let Some(u) = read_uptime_sec() {
+            self.uptime_sec = u;
+        }
+        let (l1, l5, l15) = read_loadavg();
+        self.load_1 = l1;
+        self.load_5 = l5;
+        self.load_15 = l15;
+
+        let (mem_tot, mem_avail) = read_meminfo();
+        if mem_tot > 0 {
+            self.mem_total_mib = mem_tot;
+            self.mem_avail_mib = mem_avail;
+            self.mem_used_mib = mem_tot.saturating_sub(mem_avail);
+        }
+        let (z_tot, z_used) = read_zram_mib();
+        self.zram_total_mib = z_tot;
+        self.zram_used_mib = z_used;
+
+        for gpu in &mut self.gpus {
+            if gpu.card.starts_with("card") && !gpu.card.contains(' ') {
+                let dev = PathBuf::from("/sys/class/drm").join(&gpu.card).join("device");
+                if let Some(busy) = fs::read_to_string(dev.join("gpu_busy_percent"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                {
+                    gpu.busy_pct = Some(busy);
+                }
+                if let Some(vram_used) = fs::read_to_string(dev.join("mem_info_vram_used"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .map(|b| b / (1024 * 1024))
+                {
+                    gpu.vram_used_mib = Some(vram_used);
+                }
+            }
         }
     }
 
@@ -630,24 +671,86 @@ pub fn is_root_user() -> bool {
     false
 }
 
+enum ExecError {
+    TimedOut,
+    Spawn(std::io::Error),
+}
+
+fn read_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+fn exec_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Output, ExecError> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(ExecError::Spawn)?;
+    let out_handle = read_pipe(child.stdout.take());
+    let err_handle = read_pipe(child.stderr.take());
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = out_handle.join().unwrap_or_default();
+                let stderr = err_handle.join().unwrap_or_default();
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // Detach reader threads so a backgrounded grandchild holding pipe FDs
+                    // cannot block past the deadline.
+                    drop(out_handle);
+                    drop(err_handle);
+                    return Err(ExecError::TimedOut);
+                }
+                let rem = deadline.saturating_duration_since(now);
+                thread::sleep(rem.min(Duration::from_millis(5)));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                drop(out_handle);
+                drop(err_handle);
+                return Err(ExecError::Spawn(e));
+            }
+        }
+    }
+}
+
+pub fn run_cmd_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<Output> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    exec_with_timeout(cmd, timeout).ok()
+}
+
 pub fn sudo_needs_password() -> bool {
     if is_root_user() {
         return false;
     }
-    Command::new("sudo")
-        .args(["-n", "true"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| !s.success())
+    run_cmd_timeout("sudo", &["-n", "true"], Duration::from_secs(2))
+        .map(|o| !o.status.success())
         .unwrap_or(true)
 }
 
 pub fn run_captured(spec: &CommandSpec) -> CommandOutput {
     let start = Instant::now();
     let cmdline = spec.display_cmdline();
-    let mut cmd = if spec.needs_sudo && !is_root_user() {
+    let cmd = if spec.needs_sudo && !is_root_user() {
         let mut c = Command::new("sudo");
         c.arg(&spec.program);
         c.args(&spec.args);
@@ -658,8 +761,7 @@ pub fn run_captured(spec: &CommandSpec) -> CommandOutput {
         c
     };
 
-    cmd.stdin(Stdio::null());
-    match cmd.output() {
+    match exec_with_timeout(cmd, Duration::from_secs(60)) {
         Ok(out) => {
             let mut lines = Vec::new();
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -687,7 +789,14 @@ pub fn run_captured(spec: &CommandSpec) -> CommandOutput {
                 lines,
             }
         }
-        Err(err) => CommandOutput {
+        Err(ExecError::TimedOut) => CommandOutput {
+            title: spec.title.clone(),
+            cmdline,
+            exit_code: 124,
+            duration: start.elapsed(),
+            lines: vec!["Command timed out after 60s and was terminated.".to_string()],
+        },
+        Err(ExecError::Spawn(err)) => CommandOutput {
             title: spec.title.clone(),
             cmdline,
             exit_code: 127,
@@ -764,22 +873,138 @@ pub fn read_role_packages(role: &str) -> Vec<String> {
 }
 
 pub fn probe_host() -> HostSnapshot {
-    let hostname = fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "unknown".to_string());
-    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "unknown".to_string());
-    let edition = fs::read_to_string("/etc/omarchy-edition")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "server (local)".to_string());
-    let uptime_sec = fs::read_to_string("/proc/uptime")
+    thread::scope(|s| {
+        let h_failed = s.spawn(probe_failed_units);
+        let h_units = s.spawn(probe_units_and_services);
+        let h_slices = s.spawn(probe_slices);
+        let h_ipv4 = s.spawn(probe_ipv4_addrs);
+        let h_tailscale = s.spawn(probe_tailscale_state);
+        let h_disks = s.spawn(probe_disks);
+        let h_tmux = s.spawn(probe_tmux_sessions);
+
+        let hostname = fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "unknown".to_string());
+        let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "unknown".to_string());
+        let edition = fs::read_to_string("/etc/omarchy-edition")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "server (local)".to_string());
+        let uptime_sec = read_uptime_sec().unwrap_or(0);
+        let (load_1, load_5, load_15) = read_loadavg();
+
+        let cpu_cores = thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        let (mem_total_mib, mem_avail_mib) = read_meminfo();
+        let mem_used_mib = mem_total_mib.saturating_sub(mem_avail_mib);
+        let (zram_total_mib, zram_used_mib) = read_zram_mib();
+
+        let roles = read_server_roles();
+        let (maintenance_state, reboot_required) = read_maintenance_state();
+        let boot_check_ok = Path::new("/run/omarchy/boot-check-reconciled").is_file();
+
+        let egress_socket_up = Path::new("/run/omarchy-egress/gateway.sock").exists();
+        let (egress_mode, egress_remote_url) = read_egress_config();
+
+        let gpus = probe_gpus();
+        let lockdown_nodes = probe_lockdown_nodes();
+        let agents = probe_agents();
+        let agent_accounts_mode = fs::metadata("/data/agent-accounts")
+            .ok()
+            .map(|m| format!("{:04o}", m.mode() & 0o7777));
+        let workspaces = list_dir_names("/data/workspaces");
+        let local_ai_installed = which("omarchy-local-ai").is_some()
+            || Path::new("/data/local-ai").is_dir()
+            || Path::new("/usr/local/bin/omarchy-local-ai").is_file();
+        let local_ai_models = list_dir_names("/data/models");
+        let local_ai_routes_up = Path::new("/run/omarchy-ai/routes.json").is_file();
+        let pkg_count = probe_pkg_count();
+        let tpm_present = Path::new("/dev/tpmrm0").exists() || Path::new("/dev/tpm0").exists();
+        let secure_boot = probe_secure_boot();
+        let mise_tools = probe_mise_tools();
+        let default_agent = probe_default_agent();
+        let cpu_governor = fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let timezone = probe_timezone();
+        let dns_summary = probe_dns_summary();
+        let sudo_nopasswd = probe_sudo_nopasswd();
+        let current_shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
+        let restic_installed = which("restic").is_some();
+
+        let failed_units = h_failed.join().unwrap_or(0);
+        let (running_services, services) = h_units.join().unwrap_or_else(|_| (0, default_services()));
+        let slices = h_slices.join().unwrap_or_default();
+        let ipv4_addrs = h_ipv4.join().unwrap_or_default();
+        let tailscale_state = h_tailscale.join().unwrap_or_else(|_| "unknown".to_string());
+        let disks = h_disks.join().unwrap_or_default();
+        let tmux_sessions = h_tmux.join().unwrap_or_default();
+
+        HostSnapshot {
+            hostname,
+            kernel,
+            edition,
+            uptime_sec,
+            load_1,
+            load_5,
+            load_15,
+            cpu_cores,
+            mem_total_mib,
+            mem_used_mib,
+            mem_avail_mib,
+            zram_total_mib,
+            zram_used_mib,
+            roles,
+            maintenance_state,
+            reboot_required,
+            boot_check_ok,
+            egress_socket_up,
+            egress_mode,
+            egress_remote_url,
+            failed_units,
+            running_services,
+            ipv4_addrs,
+            tailscale_state,
+            disks,
+            gpus,
+            lockdown_nodes,
+            agents,
+            agent_accounts_mode,
+            workspaces,
+            local_ai_installed,
+            local_ai_models,
+            local_ai_routes_up,
+            slices,
+            services,
+            pkg_count,
+            tpm_present,
+            secure_boot,
+            is_root: is_root_user(),
+            mise_tools,
+            default_agent,
+            tmux_sessions,
+            cpu_governor,
+            timezone,
+            dns_summary,
+            sudo_nopasswd,
+            current_shell,
+            restic_installed,
+        }
+    })
+}
+
+fn read_uptime_sec() -> Option<u64> {
+    fs::read_to_string("/proc/uptime")
         .ok()
         .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()))
         .map(|v| v as u64)
-        .unwrap_or(0);
+}
 
-    let (load_1, load_5, load_15) = fs::read_to_string("/proc/loadavg")
+fn read_loadavg() -> (String, String, String) {
+    fs::read_to_string("/proc/loadavg")
         .ok()
         .map(|s| {
             let p: Vec<&str> = s.split_whitespace().collect();
@@ -789,106 +1014,7 @@ pub fn probe_host() -> HostSnapshot {
                 p.get(2).copied().unwrap_or("0.00").to_string(),
             )
         })
-        .unwrap_or_else(|| ("?".into(), "?".into(), "?".into()));
-
-    let cpu_cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-    let (mem_total_mib, mem_avail_mib) = read_meminfo();
-    let mem_used_mib = mem_total_mib.saturating_sub(mem_avail_mib);
-    let (zram_total_mib, zram_used_mib) = read_zram_mib();
-
-    let roles = read_server_roles();
-    let (maintenance_state, reboot_required) = read_maintenance_state();
-    let boot_check_ok = Path::new("/run/omarchy/boot-check-reconciled").is_file();
-
-    let egress_socket_up = Path::new("/run/omarchy-egress/gateway.sock").exists();
-    let (egress_mode, egress_remote_url) = read_egress_config();
-
-    let (failed_units, running_services) = probe_systemd_counts();
-    let ipv4_addrs = probe_ipv4_addrs();
-    let tailscale_state = probe_tailscale_state();
-    let disks = probe_disks();
-    let gpus = probe_gpus();
-    let lockdown_nodes = probe_lockdown_nodes();
-    let agents = probe_agents();
-    let agent_accounts_mode = fs::metadata("/data/agent-accounts")
-        .ok()
-        .map(|m| format!("{:04o}", m.mode() & 0o7777));
-    let workspaces = list_dir_names("/data/workspaces");
-    let local_ai_installed = which("omarchy-local-ai").is_some()
-        || Path::new("/data/local-ai").is_dir()
-        || Path::new("/usr/local/bin/omarchy-local-ai").is_file();
-    let local_ai_models = list_dir_names("/data/models");
-    let local_ai_routes_up = Path::new("/run/omarchy-ai/routes.json").is_file();
-    let slices = probe_slices();
-    let services = probe_key_services();
-    let pkg_count = probe_pkg_count();
-    let tpm_present = Path::new("/dev/tpmrm0").exists() || Path::new("/dev/tpm0").exists();
-    let secure_boot = probe_secure_boot();
-    let mise_tools = probe_mise_tools();
-    let default_agent = probe_default_agent();
-    let tmux_sessions = probe_tmux_sessions();
-    let cpu_governor = fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let timezone = probe_timezone();
-    let dns_summary = probe_dns_summary();
-    let sudo_nopasswd = probe_sudo_nopasswd();
-    let current_shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
-    let restic_installed = which("restic").is_some();
-
-    HostSnapshot {
-        hostname,
-        kernel,
-        edition,
-        uptime_sec,
-        load_1,
-        load_5,
-        load_15,
-        cpu_cores,
-        mem_total_mib,
-        mem_used_mib,
-        mem_avail_mib,
-        zram_total_mib,
-        zram_used_mib,
-        roles,
-        maintenance_state,
-        reboot_required,
-        boot_check_ok,
-        egress_socket_up,
-        egress_mode,
-        egress_remote_url,
-        failed_units,
-        running_services,
-        ipv4_addrs,
-        tailscale_state,
-        disks,
-        gpus,
-        lockdown_nodes,
-        agents,
-        agent_accounts_mode,
-        workspaces,
-        local_ai_installed,
-        local_ai_models,
-        local_ai_routes_up,
-        slices,
-        services,
-        pkg_count,
-        tpm_present,
-        secure_boot,
-        is_root: is_root_user(),
-        mise_tools,
-        default_agent,
-        tmux_sessions,
-        cpu_governor,
-        timezone,
-        dns_summary,
-        sudo_nopasswd,
-        current_shell,
-        restic_installed,
-    }
+        .unwrap_or_else(|| ("?".into(), "?".into(), "?".into()))
 }
 
 pub fn read_server_roles() -> Vec<String> {
@@ -978,48 +1104,104 @@ fn read_egress_config() -> (String, Option<String>) {
     ("local-router".to_string(), None)
 }
 
-fn probe_systemd_counts() -> (usize, usize) {
-    let failed = Command::new("systemctl")
-        .args(["--failed", "--no-legend", "--no-pager", "--plain"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .count()
-        })
-        .unwrap_or(0);
+const TRACKED_SERVICES: [(&str, &str); 7] = [
+    ("sshd.service", "OpenSSH Daemon"),
+    ("nftables.service", "nftables Firewall"),
+    ("tailscaled.service", "Tailscale Mesh"),
+    ("omarchy-egress-caddy.service", "Egress Caddy Broker"),
+    ("systemd-oomd.service", "OOM Daemon"),
+    ("docker.socket", "Docker Socket"),
+    ("qemu-guest-agent.service", "QEMU Guest Agent"),
+];
 
-    let running = Command::new("systemctl")
-        .args([
+fn default_services() -> Vec<ServiceInfo> {
+    TRACKED_SERVICES
+        .iter()
+        .map(|&(unit, label)| ServiceInfo {
+            unit,
+            label,
+            active: "inactive".to_string(),
+            sub: "dead".to_string(),
+        })
+        .collect()
+}
+
+fn probe_failed_units() -> usize {
+    run_cmd_timeout(
+        "systemctl",
+        &["--failed", "--no-legend", "--no-pager", "--plain"],
+        Duration::from_millis(1500),
+    )
+    .filter(|o| o.status.success())
+    .map(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count()
+    })
+    .unwrap_or(0)
+}
+
+fn probe_units_and_services() -> (usize, Vec<ServiceInfo>) {
+    let Some(out) = run_cmd_timeout(
+        "systemctl",
+        &[
             "list-units",
-            "--type=service",
-            "--state=running",
+            "--type=service,socket",
+            "--all",
             "--no-legend",
             "--no-pager",
             "--plain",
-        ])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .count()
-        })
-        .unwrap_or(0);
+        ],
+        Duration::from_millis(1500),
+    ) else {
+        return (0, default_services());
+    };
+    if !out.status.success() {
+        return (0, default_services());
+    }
 
-    (failed, running)
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut running = 0usize;
+    let mut states: HashMap<String, (String, String)> = HashMap::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 4 {
+            let unit = cols[0];
+            let active = cols[2];
+            let sub = cols[3];
+            if unit.ends_with(".service") && sub == "running" {
+                running += 1;
+            }
+            states.insert(unit.to_string(), (active.to_string(), sub.to_string()));
+        }
+    }
+
+    let services = TRACKED_SERVICES
+        .iter()
+        .map(|&(unit, label)| {
+            let (active, sub) = states
+                .get(unit)
+                .cloned()
+                .unwrap_or_else(|| ("inactive".to_string(), "dead".to_string()));
+            ServiceInfo {
+                unit,
+                label,
+                active,
+                sub,
+            }
+        })
+        .collect();
+
+    (running, services)
 }
 
 fn probe_ipv4_addrs() -> Vec<String> {
-    let out = Command::new("ip")
-        .args(["-br", "-4", "addr", "show", "scope", "global"])
-        .output();
-    let Ok(out) = out else {
+    let Some(out) = run_cmd_timeout(
+        "ip",
+        &["-br", "-4", "addr", "show", "scope", "global"],
+        Duration::from_millis(1500),
+    ) else {
         return Vec::new();
     };
     if !out.status.success() {
@@ -1043,50 +1225,56 @@ fn probe_tailscale_state() -> String {
     if which("tailscale").is_none() {
         return "not installed".to_string();
     }
-    match Command::new("tailscale").args(["ip", "-4"]).output() {
-        Ok(o) if o.status.success() => {
-            let ip = String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").trim().to_string();
+    match run_cmd_timeout("tailscale", &["ip", "-4"], Duration::from_millis(1200)) {
+        Some(o) if o.status.success() => {
+            let ip = String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if ip.is_empty() {
                 "disconnected".to_string()
             } else {
                 format!("connected ({})", ip)
             }
         }
+        None => "timeout".to_string(),
         _ => "inactive / logged out".to_string(),
     }
 }
 
 fn probe_disks() -> Vec<DiskStat> {
-    let targets = ["/", "/data", "/boot"];
+    let targets: Vec<&str> = ["/", "/data", "/boot"]
+        .into_iter()
+        .filter(|m| Path::new(m).exists())
+        .collect();
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let mut args = vec!["-B1", "--output=target,fstype,size,used,pcent"];
+    args.extend_from_slice(&targets);
+    let Some(o) = run_cmd_timeout("df", &args, Duration::from_millis(1500)) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for mount in targets {
-        if !Path::new(mount).exists() {
-            continue;
-        }
-        let res = Command::new("df")
-            .args(["-B1", "--output=fstype,size,used,pcent", mount])
-            .output();
-        if let Ok(o) = res
-            && o.status.success()
-        {
-            let txt = String::from_utf8_lossy(&o.stdout);
-            if let Some(line) = txt.lines().nth(1) {
-                let cols: Vec<&str> = line.split_whitespace().collect();
-                if cols.len() >= 4 {
-                    let fstype = cols[0].to_string();
-                    let total_b = cols[1].parse::<u64>().unwrap_or(0);
-                    let used_b = cols[2].parse::<u64>().unwrap_or(0);
-                    let pct = cols[3].trim_end_matches('%').parse::<u16>().unwrap_or(0);
-                    let gib = 1024.0 * 1024.0 * 1024.0;
-                    out.push(DiskStat {
-                        mount: mount.to_string(),
-                        fstype,
-                        total_gib: total_b as f64 / gib,
-                        used_gib: used_b as f64 / gib,
-                        pct,
-                    });
-                }
-            }
+    let txt = String::from_utf8_lossy(&o.stdout);
+    let gib = 1024.0 * 1024.0 * 1024.0;
+    for line in txt.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 5 {
+            let mount = cols[0].to_string();
+            let fstype = cols[1].to_string();
+            let total_b = cols[2].parse::<u64>().unwrap_or(0);
+            let used_b = cols[3].parse::<u64>().unwrap_or(0);
+            let pct = cols[4].trim_end_matches('%').parse::<u16>().unwrap_or(0);
+            out.push(DiskStat {
+                mount,
+                fstype,
+                total_gib: total_b as f64 / gib,
+                used_gib: used_b as f64 / gib,
+                pct,
+            });
         }
     }
     out
@@ -1137,12 +1325,14 @@ fn probe_gpus() -> Vec<GpuInfo> {
     }
     if gpus.is_empty()
         && which("nvidia-smi").is_some()
-        && let Ok(o) = Command::new("nvidia-smi")
-            .args([
+        && let Some(o) = run_cmd_timeout(
+            "nvidia-smi",
+            &[
                 "--query-gpu=name,utilization.gpu,memory.used,memory.total",
                 "--format=csv,noheader,nounits",
-            ])
-            .output()
+            ],
+            Duration::from_millis(1200),
+        )
         && o.status.success()
     {
         for (idx, line) in String::from_utf8_lossy(&o.stdout).lines().enumerate() {
@@ -1267,6 +1457,45 @@ fn format_bytes_opt(raw: &str) -> String {
     raw.to_string()
 }
 
+pub fn format_cpu_quota(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "infinity" || trimmed == "[not set]" {
+        return "—".to_string();
+    }
+    let mut total_secs = 0.0f64;
+    let mut parsed_any = false;
+    for tok in trimmed.split_whitespace() {
+        if let Some(v) = tok.strip_suffix("min")
+            && let Ok(n) = v.parse::<f64>()
+        {
+            total_secs += n * 60.0;
+            parsed_any = true;
+        } else if let Some(v) = tok.strip_suffix("ms")
+            && let Ok(n) = v.parse::<f64>()
+        {
+            total_secs += n / 1000.0;
+            parsed_any = true;
+        } else if let Some(v) = tok.strip_suffix("us")
+            && let Ok(n) = v.parse::<f64>()
+        {
+            total_secs += n / 1_000_000.0;
+            parsed_any = true;
+        } else if let Some(v) = tok.strip_suffix('s')
+            && let Ok(n) = v.parse::<f64>()
+        {
+            total_secs += n;
+            parsed_any = true;
+        } else {
+            return trimmed.to_string();
+        }
+    }
+    if parsed_any {
+        format!("{}%", (total_secs * 100.0).round() as u64)
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn probe_slices() -> Vec<SliceStat> {
     let names = [
         "omarchy.slice",
@@ -1274,95 +1503,82 @@ fn probe_slices() -> Vec<SliceStat> {
         "omarchy-agents.slice",
         "omarchy-agents-jobs.slice",
     ];
-    let mut out = Vec::new();
-    for name in names {
-        let res = Command::new("systemctl")
-            .args([
-                "show",
-                name,
-                "-p",
-                "ActiveState",
-                "-p",
-                "MemoryCurrent",
-                "-p",
-                "MemoryHigh",
-                "-p",
-                "MemoryMax",
-                "-p",
-                "CPUQuotaPerSecUSec",
-            ])
-            .output();
-        let mut active_state = "inactive".to_string();
-        let mut mem_cur = "—".to_string();
-        let mut mem_high = "—".to_string();
-        let mut mem_max = "—".to_string();
-        let mut cpu_quota = "—".to_string();
-        if let Ok(o) = res
-            && o.status.success()
-        {
-            for line in String::from_utf8_lossy(&o.stdout).lines() {
+    let mut by_id: HashMap<String, SliceStat> = HashMap::new();
+    if let Some(o) = run_cmd_timeout(
+        "systemctl",
+        &[
+            "show",
+            "omarchy.slice",
+            "omarchy-inference.slice",
+            "omarchy-agents.slice",
+            "omarchy-agents-jobs.slice",
+            "-p",
+            "Id",
+            "-p",
+            "ActiveState",
+            "-p",
+            "MemoryCurrent",
+            "-p",
+            "MemoryHigh",
+            "-p",
+            "MemoryMax",
+            "-p",
+            "CPUQuotaPerSecUSec",
+        ],
+        Duration::from_millis(1500),
+    ) && o.status.success()
+    {
+        let txt = String::from_utf8_lossy(&o.stdout);
+        for block in txt.split("\n\n") {
+            if block.trim().is_empty() {
+                continue;
+            }
+            let mut id = String::new();
+            let mut active_state = "inactive".to_string();
+            let mut mem_cur = "—".to_string();
+            let mut mem_high = "—".to_string();
+            let mut mem_max = "—".to_string();
+            let mut cpu_quota = "—".to_string();
+            for line in block.lines() {
                 if let Some((k, v)) = line.split_once('=') {
                     match k {
-                        "ActiveState" => active_state = v.to_string(),
-                        "MemoryCurrent" => mem_cur = format_bytes_opt(v),
-                        "MemoryHigh" => mem_high = format_bytes_opt(v),
-                        "MemoryMax" => mem_max = format_bytes_opt(v),
-                        "CPUQuotaPerSecUSec" if v != "infinity" && !v.is_empty() => {
-                            cpu_quota = v.to_string();
-                        }
+                        "Id" => id = v.trim().to_string(),
+                        "ActiveState" => active_state = v.trim().to_string(),
+                        "MemoryCurrent" => mem_cur = format_bytes_opt(v.trim()),
+                        "MemoryHigh" => mem_high = format_bytes_opt(v.trim()),
+                        "MemoryMax" => mem_max = format_bytes_opt(v.trim()),
+                        "CPUQuotaPerSecUSec" => cpu_quota = format_cpu_quota(v),
                         _ => {}
                     }
                 }
             }
+            if !id.is_empty() {
+                by_id.insert(
+                    id.clone(),
+                    SliceStat {
+                        name: id,
+                        memory_current: mem_cur,
+                        memory_high: mem_high,
+                        memory_max: mem_max,
+                        cpu_quota,
+                        active_state,
+                    },
+                );
+            }
         }
-        out.push(SliceStat {
-            name: name.to_string(),
-            memory_current: mem_cur,
-            memory_high: mem_high,
-            memory_max: mem_max,
-            cpu_quota,
-            active_state,
-        });
     }
-    out
-}
 
-fn probe_key_services() -> Vec<ServiceInfo> {
-    let units = [
-        ("sshd.service", "OpenSSH Daemon"),
-        ("nftables.service", "nftables Firewall"),
-        ("tailscaled.service", "Tailscale Mesh"),
-        ("omarchy-egress-caddy.service", "Egress Caddy Broker"),
-        ("systemd-oomd.service", "OOM Daemon"),
-        ("docker.socket", "Docker Socket"),
-        ("qemu-guest-agent.service", "QEMU Guest Agent"),
-    ];
-    units
+    names
         .iter()
-        .map(|&(unit, label)| {
-            let mut active = "unknown".to_string();
-            let mut sub = "—".to_string();
-            if let Ok(o) = Command::new("systemctl")
-                .args(["show", unit, "-p", "ActiveState", "-p", "SubState"])
-                .output()
-                && o.status.success()
-            {
-                for line in String::from_utf8_lossy(&o.stdout).lines() {
-                    if let Some((k, v)) = line.split_once('=') {
-                        if k == "ActiveState" {
-                            active = v.to_string();
-                        } else if k == "SubState" {
-                            sub = v.to_string();
-                        }
-                    }
-                }
-            }
-            ServiceInfo {
-                unit,
-                label,
-                active,
-                sub,
-            }
+        .map(|&name| {
+            by_id.remove(name).unwrap_or_else(|| SliceStat {
+                name: name.to_string(),
+                memory_current: "—".to_string(),
+                memory_high: "—".to_string(),
+                memory_max: "—".to_string(),
+                cpu_quota: "—".to_string(),
+                active_state: "inactive".to_string(),
+            })
         })
         .collect()
 }
@@ -1424,10 +1640,11 @@ fn probe_tmux_sessions() -> Vec<String> {
     if which("tmux").is_none() {
         return Vec::new();
     }
-    let Ok(o) = Command::new("tmux")
-        .args(["list-sessions", "-F", "#{session_name} (#{session_windows}w)"])
-        .output()
-    else {
+    let Some(o) = run_cmd_timeout(
+        "tmux",
+        &["list-sessions", "-F", "#{session_name} (#{session_windows}w)"],
+        Duration::from_millis(1000),
+    ) else {
         return Vec::new();
     };
     if !o.status.success() {
