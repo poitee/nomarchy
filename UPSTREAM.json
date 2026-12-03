@@ -1,0 +1,21 @@
+{
+  "schema": "nomarchy-upstream/1",
+  "omarchy": {
+    "repo": "omacom/omarchy",
+    "branch": "quattro",
+    "synced_commit": null,
+    "synced_at": "2026-12-03T01:54:00Z",
+    "tracked_paths": [
+      "install/omarchy-base.packages",
+      "bin/",
+      "default/",
+      "migrations/"
+    ]
+  },
+  "ecosystem": {
+    "omarchy_local_ai": "0xSero/omarchy-local-ai",
+    "harness_bridge": "0xSero/harness-bridge",
+    "herdr_core": "herdrdev/herdr-core",
+    "gateway": "sybil-solutions/gateway"
+  }
+}

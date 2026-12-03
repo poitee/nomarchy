@@ -56,7 +56,9 @@ jobs:
             bin/omarchy-server-status \
             boot/sync-device-lockdown \
             lib/server/alpm-plan \
-            lib/server/omarchy-server-calc-limits
+            lib/server/omarchy-server-calc-limits \
+            scripts/sync-upstream-omarchy.py
+          bash -n packaging/nomarchy-server/PKGBUILD packaging/nomarchy-server/nomarchy-server.install
           mkdir -p /tmp/nomarchy-bin
           gcc -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
             lib/server/omarchy-sandbox-run.c -o /tmp/nomarchy-bin/omarchy-sandbox-run
@@ -116,4 +118,9 @@ jobs:
               caddy adapt --config "/work/default/server/${cfg}" --adapter caddyfile >/dev/null
               echo "CADDY_OK ${cfg}"
             done
+            useradd -m builder
+            mkdir -p /tmp/pkgcheck && cp /work/packaging/nomarchy-server/PKGBUILD /work/packaging/nomarchy-server/nomarchy-server.install /tmp/pkgcheck/
+            chown -R builder:builder /tmp/pkgcheck
+            su - builder -c "cd /tmp/pkgcheck && makepkg --printsrcinfo >/dev/null"
+            echo "PKGBUILD_SRCINFO_OK"
           '

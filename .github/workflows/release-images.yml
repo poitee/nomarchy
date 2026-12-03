@@ -162,12 +162,57 @@ jobs:
             ${{ runner.temp }}/qcow-out/*.qcow2.sha256
           if-no-files-found: error
 
+  build-pkg:
+    name: Build Arch Package (nomarchy-server.pkg.tar.zst)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build nomarchy-server Arch package in Arch Linux container
+        env:
+          BUILD_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/pkg-out"
+          pkgver="${BUILD_VERSION#v}"
+          pkgver="${pkgver//-/.}"
+          docker run --rm \
+            -e NOMARCHY_PKGVER="$pkgver" \
+            -v "${PWD}:/work:ro" \
+            -v "${RUNNER_TEMP}/pkg-out:/out" \
+            archlinux:latest bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed base-devel gcc rust python
+              useradd -m builder
+              mkdir -p /tmp/pkgbuild
+              cp /work/packaging/nomarchy-server/PKGBUILD /work/packaging/nomarchy-server/nomarchy-server.install /tmp/pkgbuild/
+              chown -R builder:builder /tmp/pkgbuild
+              su - builder -c "cd /tmp/pkgbuild && NOMARCHY_PKGVER=\"$NOMARCHY_PKGVER\" NOMARCHY_SRC_DIR=/work makepkg -sf --noconfirm --nodeps"
+              cp /tmp/pkgbuild/nomarchy-server-*.pkg.tar.zst /out/
+              (cd /out && sha256sum nomarchy-server-*.pkg.tar.zst > nomarchy-server.pkg.sha256)
+              chmod -R a+rX /out
+            '
+          ls -lh "${RUNNER_TEMP}/pkg-out"
+
+      - name: Upload Arch package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nomarchy-pkg
+          path: |
+            ${{ runner.temp }}/pkg-out/*.pkg.tar.zst
+            ${{ runner.temp }}/pkg-out/*.sha256
+          if-no-files-found: error
+
   release:
     name: Attest & Publish GitHub Release
     needs:
       - verify
       - build-iso
       - build-qcow2
+      - build-pkg
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -188,12 +233,18 @@ jobs:
           name: nomarchy-qcow2
           path: dist
 
+      - name: Download Arch package artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nomarchy-pkg
+          path: dist
+
       - name: Consolidate SHA256SUMS and prepare release notes
         env:
           RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
           BUILD_VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          (cd dist && rm -f SHA256SUMS && sha256sum nomarchy-server-*.iso nomarchy-server-*.qcow2 > SHA256SUMS && sha256sum -c SHA256SUMS)
+          (cd dist && rm -f SHA256SUMS && sha256sum nomarchy-server-*.iso nomarchy-server-*.qcow2 nomarchy-server-*.pkg.tar.zst > SHA256SUMS && sha256sum -c SHA256SUMS)
           ls -lh dist
           cat > /tmp/release-notes.md <<EOF
           ## Nomarchy ${RELEASE_TAG}
@@ -201,6 +252,7 @@ jobs:
           Headless Arch/Omarchy Server builds (\`edition: server\`, version \`${BUILD_VERSION}\`):
           - **\`nomarchy-server-${BUILD_VERSION}-x86_64.iso\`**: Bootable UEFI/BIOS headless live installer with \`nomarchy-install\`.
           - **\`nomarchy-server-${BUILD_VERSION}-x86_64.qcow2\`**: Generic \`cloud-init\` VM disk image (empty \`machine-id\`, password locked, SSH keys injected at first boot).
+          - **\`nomarchy-server-*.pkg.tar.zst\`**: Signed/attested Arch package for in-place \`pacman -U\` upgrades on running servers (\`backup=()\` protects \`/etc\` overrides).
           - **\`SHA256SUMS\`**: SHA-256 checksums for verification.
           EOF
 
@@ -210,6 +262,7 @@ jobs:
           subject-path: |
             dist/nomarchy-server-*.iso
             dist/nomarchy-server-*.qcow2
+            dist/nomarchy-server-*.pkg.tar.zst
 
       - name: Publish GitHub Release
         env:
@@ -218,8 +271,8 @@ jobs:
           RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" --clobber dist/nomarchy-server-*.iso dist/nomarchy-server-*.qcow2 dist/SHA256SUMS
+            gh release upload "$RELEASE_TAG" --clobber dist/nomarchy-server-*.iso dist/nomarchy-server-*.qcow2 dist/nomarchy-server-*.pkg.tar.zst dist/SHA256SUMS
             gh release edit "$RELEASE_TAG" --title "Nomarchy ${RELEASE_TAG}" --notes-file /tmp/release-notes.md
           else
-            gh release create "$RELEASE_TAG" --title "Nomarchy ${RELEASE_TAG}" --notes-file /tmp/release-notes.md dist/nomarchy-server-*.iso dist/nomarchy-server-*.qcow2 dist/SHA256SUMS
+            gh release create "$RELEASE_TAG" --title "Nomarchy ${RELEASE_TAG}" --notes-file /tmp/release-notes.md dist/nomarchy-server-*.iso dist/nomarchy-server-*.qcow2 dist/nomarchy-server-*.pkg.tar.zst dist/SHA256SUMS
           fi

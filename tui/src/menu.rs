@@ -35,6 +35,7 @@ pub enum ActionId {
     RolePackageOverlays,
     AlpmPlanPreview,
     VerifyPackageManifest,
+    CheckUpstreamDrift,
     RefreshKeyrings,
     CleanCacheAndOrphans,
 
@@ -385,6 +386,12 @@ const PACKAGES_ITEMS: &[MenuItem] = &[
         subtitle: "Run omarchy-dev-check-server-packages (zero GUI / Docker drift guard)",
         badge: ItemBadge::ReadOnly,
         target: MenuTarget::Action(ActionId::VerifyPackageManifest),
+    },
+    MenuItem {
+        title: "Check Upstream Omarchy Drift",
+        subtitle: "Compare local manifests against latest omacom/omarchy@quattro",
+        badge: ItemBadge::ReadOnly,
+        target: MenuTarget::Action(ActionId::CheckUpstreamDrift),
     },
     MenuItem {
         title: "Refresh Pacman Keyrings",

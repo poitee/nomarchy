@@ -1,0 +1,25 @@
+_reconcile_nomarchy() {
+  if command -v systemd-sysusers >/dev/null 2>&1; then
+    systemd-sysusers >/dev/null 2>&1 || true
+  fi
+  if command -v systemd-tmpfiles >/dev/null 2>&1; then
+    systemd-tmpfiles --create /etc/tmpfiles.d/omarchy-server.conf >/dev/null 2>&1 || true
+  fi
+  if [[ -x /usr/lib/omarchy/server/sync-device-lockdown && -f /usr/lib/udev/rules.d/50-udev-default.rules ]]; then
+    /usr/lib/omarchy/server/sync-device-lockdown --require-vendor >/dev/null 2>&1 || true
+  fi
+  if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+}
+
+post_install() {
+  _reconcile_nomarchy
+  echo ":: nomarchy-server installed. Run 'nomarchy' to open the server management TUI."
+}
+
+post_upgrade() {
+  _reconcile_nomarchy
+  echo ":: nomarchy-server upgraded safely (no active SSH sessions or services forcibly restarted)."
+  echo ":: Check for any .pacnew files under /etc before reloading modified configs."
+}

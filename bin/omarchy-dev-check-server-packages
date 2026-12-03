@@ -6,15 +6,84 @@ import pathlib
 import subprocess
 import sys
 
-EXPECTED_EXTRA = frozenset({
-    "base", "btrfs-progs", "e2fsprogs", "xfsprogs",
-    "linux-omarchy", "linux-firmware", "limine",
-    "limine-mkinitcpio-hook", "limine-snapper-sync", "snapper",
-    "zram-generator", "openssh", "tailscale", "kbd", "terminus-font",
-    "restic", "ncdu", "lazydocker", "sbctl", "sbsigntools",
-    "efitools", "age", "systemd-ukify",
+# Packages that must NEVER enter server-base or agent-worker profiles.
+FORBIDDEN_BASE_OR_WORKER = frozenset({
+    "docker",
+    "containerd",
+    "docker-buildx",
+    "docker-compose",
 })
-FORBIDDEN_BASE_OR_WORKER = frozenset({"docker", "containerd", "docker-buildx", "docker-compose"})
+
+# Desktop, Wayland, X11, browser, audio, print, and GUI packages that must NEVER
+# leak into the headless server package set during an upstream sync.
+FORBIDDEN_HEADLESS_GUI = frozenset({
+    "alsa-utils",
+    "bluez",
+    "bluez-tools",
+    "bluez-utils",
+    "brightnessctl",
+    "chromium",
+    "cups",
+    "cups-filters",
+    "cups-pk-helper",
+    "evince",
+    "fcitx5",
+    "foot",
+    "ghostty",
+    "gnome-disk-utility",
+    "gnome-keyring",
+    "gnome-themes-extra",
+    "google-chrome",
+    "greetd",
+    "grim",
+    "gpu-screen-recorder",
+    "hyprland",
+    "hyprpicker",
+    "hyprsunset",
+    "imv",
+    "kitty",
+    "libreoffice-fresh",
+    "moonlight-qt",
+    "mpv",
+    "nautilus",
+    "obsidian",
+    "omarchy-hyprland-titlebars",
+    "omarchy-screensaver",
+    "pamixer",
+    "pinta",
+    "pipewire",
+    "plymouth",
+    "qt6-base",
+    "qt6-wayland",
+    "quickshell",
+    "sddm",
+    "slurp",
+    "sway",
+    "system-config-printer",
+    "uwsm",
+    "waybar",
+    "wireplumber",
+    "wl-clipboard",
+    "wlroots0.20",
+    "wtype",
+    "xdg-desktop-portal-gtk",
+    "xdg-desktop-portal-hyprland",
+    "xorg-xrandr",
+    "xorg-xsetroot",
+})
+
+# Core server packages that must always remain present across kept + extra.
+REQUIRED_SERVER_CORE = frozenset({
+    "base",
+    "btrfs-progs",
+    "e2fsprogs",
+    "git",
+    "linux-omarchy",
+    "openssh",
+    "snapper",
+    "tailscale",
+    "zram-generator",
+})
 
 
 def read_list(path: pathlib.Path) -> list[str]:
@@ -23,6 +92,17 @@ def read_list(path: pathlib.Path) -> list[str]:
         for ln in path.read_text(encoding="utf-8").splitlines()
         if ln.strip() and not ln.strip().startswith("#")
     ]
+
+
+def check_no_duplicates(label: str, items: list[str]) -> None:
+    seen: set[str] = set()
+    dups: list[str] = []
+    for item in items:
+        if item in seen:
+            dups.append(item)
+        seen.add(item)
+    if dups:
+        raise AssertionError(f"duplicate entries in {label}: {sorted(set(dups))}")
 
 
 def main() -> int:
@@ -38,22 +118,59 @@ def main() -> int:
     drop = read_list(repo / "install/omarchy-server.dropped")
     extra = read_list(repo / "install/omarchy-server-extra.packages")
 
-    assert len(base) == 162, f"base count={len(base)}"
-    assert len(kept) == 53 and len(set(kept)) == 53, f"kept={len(kept)}"
-    assert len(drop) == 109 and len(set(drop)) == 109, f"drop={len(drop)}"
-    assert len(extra) == 23 and len(set(extra)) == 23, f"extra={len(extra)}"
-    assert set(kept) & set(drop) == set(), "kept & drop overlap"
-    assert set(kept) | set(drop) == set(base), "kept | drop != base"
-    assert set(extra) & set(kept) == set(), "extra & kept overlap"
-    assert set(extra) == EXPECTED_EXTRA, f"extra mismatch: {set(extra) ^ EXPECTED_EXTRA}"
-    assert not ((set(kept) | set(extra)) & FORBIDDEN_BASE_OR_WORKER), "docker in base"
+    check_no_duplicates("omarchy-base.packages", base)
+    check_no_duplicates("omarchy-server.packages", kept)
+    check_no_duplicates("omarchy-server.dropped", drop)
+    check_no_duplicates("omarchy-server-extra.packages", extra)
+
+    base_set = set(base)
+    kept_set = set(kept)
+    drop_set = set(drop)
+    extra_set = set(extra)
+
+    overlap_kd = kept_set & drop_set
+    if overlap_kd:
+        raise AssertionError(f"kept & drop overlap: {sorted(overlap_kd)}")
+
+    missing_from_split = base_set - (kept_set | drop_set)
+    if missing_from_split:
+        raise AssertionError(
+            f"untriaged upstream base packages (add to kept or dropped): {sorted(missing_from_split)}"
+        )
+
+    stale_in_split = (kept_set | drop_set) - base_set
+    if stale_in_split:
+        raise AssertionError(
+            f"packages in kept/dropped absent from omarchy-base.packages: {sorted(stale_in_split)}"
+        )
+
+    overlap_ek = extra_set & kept_set
+    if overlap_ek:
+        raise AssertionError(
+            f"extra & kept overlap (remove duplicate from omarchy-server-extra.packages): {sorted(overlap_ek)}"
+        )
+
+    docker_leak = (kept_set | extra_set) & FORBIDDEN_BASE_OR_WORKER
+    if docker_leak:
+        raise AssertionError(f"forbidden Docker/containerd packages in server base: {sorted(docker_leak)}")
+
+    gui_leak = (kept_set | extra_set) & FORBIDDEN_HEADLESS_GUI
+    if gui_leak:
+        raise AssertionError(f"forbidden GUI/desktop packages in headless server base: {sorted(gui_leak)}")
+
+    missing_core = REQUIRED_SERVER_CORE - (kept_set | extra_set)
+    if missing_core:
+        raise AssertionError(f"required server core packages missing: {sorted(missing_core)}")
 
     role_pkgs: list[str] = []
     for role in ("inference", "agent-worker", "recovery-nbde"):
         rp = repo / f"install/server/roles/{role}.packages"
         pkgs = read_list(rp)
+        check_no_duplicates(f"roles/{role}.packages", pkgs)
         if role == "agent-worker":
-            assert not (set(pkgs) & FORBIDDEN_BASE_OR_WORKER), f"docker in {role}"
+            leak = set(pkgs) & FORBIDDEN_BASE_OR_WORKER
+            if leak:
+                raise AssertionError(f"forbidden Docker packages in agent-worker role: {sorted(leak)}")
         role_pkgs.extend(pkgs)
 
     all_check = sorted({
@@ -63,9 +180,12 @@ def main() -> int:
     })
     if not args.skip_pacman:
         subprocess.run(["pacman", "-Sp", *all_check], check=True, capture_output=True, text=True)
-    print(f"OK: 53 + 109 = 162, 23 extra, {len(all_check)} resolved packages (0 Docker in base/agent-worker)")
+    print(
+        f"OK: {len(kept)} + {len(drop)} = {len(base)}, {len(extra)} extra, "
+        f"{len(all_check)} resolved packages (0 GUI / 0 Docker in base/agent-worker)"
+    )
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

@@ -6,7 +6,7 @@
 
 Headless Arch/Omarchy Linux server profile (`edition: server`) tuned for private local inference and isolated multi-agent development workspaces.
 
-[Features](docs/FEATURES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Attributions](docs/ATTRIBUTIONS.md) · [RFC Specification](docs/RFC-omarchy-server-ai.md)
+[Features](docs/FEATURES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Upstream Sync](docs/UPSTREAM-SYNC.md) · [Attributions](docs/ATTRIBUTIONS.md) · [RFC Specification](docs/RFC-omarchy-server-ai.md)
 
 ![Live Nomarchy Server session showing status banner, storage, zram, device lockdown, and sandbox isolation](assets/terminal-live.png)
 
@@ -169,7 +169,9 @@ omarchy-worktree remove /data/workspaces/myrepo agent-task-1
     - **Unattended CLI (`--disk /dev/sdX --username ... --github-user ... --owner-pw-file ... --yes`):** Scriptable bare-metal or VM install (`--allow-ssh-password`, `--generic` for `cloud-init`).
     - **Post-reboot console display:** Both VGA (`tty1`) and serial (`ttyS0`) login prompts print the server hostname, live IPv4 address (`\4`), and `ssh <username>@<ip>` command via `/etc/issue`.
   - `nomarchy-server-<version>-x86_64.qcow2` — generic `cloud-init` VM image (`OMARCHY_GENERIC_IMAGE=1`) ready for Proxmox Cloud-Init or QEMU without baked SSH keys or passwords.
+  - `nomarchy-server-<version>-1-x86_64.pkg.tar.zst` — Arch package (`packaging/nomarchy-server/PKGBUILD`) for safe in-place `pacman -U` upgrades on running servers (`backup=()` preserves `/etc` customizations via `.pacnew`).
   - `SHA256SUMS` — checksum manifest + SLSA build provenance attestations.
+- **Automated Upstream Sync ([upstream-sync.yml](.github/workflows/upstream-sync.yml)):** Weekly drift check against `omacom/omarchy@quattro` ([UPSTREAM.json](UPSTREAM.json), [sync-upstream-omarchy.py](scripts/sync-upstream-omarchy.py)) that safely defaults new upstream packages to `omarchy-server.dropped`, verifies `pacman -Sp` resolution, and opens a reviewable Sync PR (see [docs/UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md)).
 
 **Local ISO build on Arch Linux:**
 
@@ -194,8 +196,9 @@ sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-
 | [etc/profile.d/](etc/profile.d/) | Interactive SSH/serial TTY greeting hook |
 | [iso/nomarchy-install](iso/nomarchy-install) | Live-ISO automated disk partitioner & headless Nomarchy installer |
 | [scripts/](scripts/) | Image builder ([build-server-image.sh](scripts/build-server-image.sh)), ISO builder ([build-server-iso.sh](scripts/build-server-iso.sh)), and Arch repo CI bootstrap ([ci-bootstrap-omarchy-repo.sh](scripts/ci-bootstrap-omarchy-repo.sh)) |
-| [.github/workflows/](.github/workflows/) | [ci.yml](.github/workflows/ci.yml) verification & [release-images.yml](.github/workflows/release-images.yml) ISO/`qcow2` release pipeline |
-| [docs/](docs/) | [FEATURES.md](docs/FEATURES.md), [BENCHMARKS.md](docs/BENCHMARKS.md), [ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md), [RFC-omarchy-server-ai.md](docs/RFC-omarchy-server-ai.md) |
+| [packaging/](packaging/) | Arch Linux `nomarchy-server` `PKGBUILD` & `.install` hook (`backup=()` safe in-place server upgrades) |
+| [.github/workflows/](.github/workflows/) | [ci.yml](.github/workflows/ci.yml), [release-images.yml](.github/workflows/release-images.yml), and [upstream-sync.yml](.github/workflows/upstream-sync.yml) |
+| [docs/](docs/) | [FEATURES.md](docs/FEATURES.md), [BENCHMARKS.md](docs/BENCHMARKS.md), [UPSTREAM-SYNC.md](docs/UPSTREAM-SYNC.md), [ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md), [RFC-omarchy-server-ai.md](docs/RFC-omarchy-server-ai.md) |
 
 ## Attributions Summary
 

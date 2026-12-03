@@ -469,6 +469,32 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             ))
         }
 
+        ActionId::CheckUpstreamDrift => {
+            let sync_tool = resolve_tool(
+                &["/usr/share/omarchy/scripts/sync-upstream-omarchy.py"],
+                "scripts/sync-upstream-omarchy.py",
+                "sync-upstream-omarchy.py",
+            );
+            let script = format!(
+                "if [ -x {tool} ]; then \
+                   {tool} --markdown 2>&1; \
+                 elif [ -f /usr/share/omarchy/UPSTREAM.json ]; then \
+                   echo '=== Pinned Upstream Provenance (/usr/share/omarchy/UPSTREAM.json) ==='; \
+                   cat /usr/share/omarchy/UPSTREAM.json; \
+                   echo; echo '=== Live omacom/omarchy HEAD ==='; \
+                   git ls-remote https://github.com/omacom/omarchy.git refs/heads/quattro 2>&1 || true; \
+                 else \
+                   echo 'Run from a nomarchy checkout or install nomarchy-server package to inspect UPSTREAM.json.'; \
+                 fi",
+                tool = sh_quote(&sync_tool)
+            );
+            ActionOutcome::RunCommand(CommandSpec::captured(
+                "Upstream Omarchy Drift Check",
+                "bash",
+                vec![s("-c"), script],
+            ))
+        }
+
         ActionId::RefreshKeyrings => {
             let script = s(
                 "sudo pacman -Sy --needed archlinux-keyring omarchy-keyring && \

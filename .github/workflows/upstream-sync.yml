@@ -1,0 +1,73 @@
+name: Upstream Omarchy Sync
+
+on:
+  schedule:
+    - cron: '0 9 * * 1' # Weekly Monday 09:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-omarchy-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Check upstream omacom/omarchy drift & open review PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check and apply safe upstream manifest sync
+        id: sync
+        run: |
+          ./scripts/sync-upstream-omarchy.py --apply --report-out /tmp/upstream-sync-report.md
+          if git diff --quiet UPSTREAM.json install/; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Already in sync with upstream omacom/omarchy."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            sha=$(python3 -c 'import json; print(json.load(open("UPSTREAM.json"))["omarchy"]["synced_commit"][:12])')
+            echo "upstream_sha=${sha}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify synced manifests resolve against live Arch & Omarchy repos
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          docker run --rm -v "${PWD}:/work:ro" archlinux:latest bash -euo pipefail -c '
+            /work/scripts/ci-bootstrap-omarchy-repo.sh
+            pacman -S --noconfirm --needed python
+            /work/bin/omarchy-dev-check-server-packages --repo /work --base /work/install/omarchy-base.packages
+          '
+
+      - name: Create or update upstream sync PR (manual review required)
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_SHA: ${{ steps.sync.outputs.upstream_sha }}
+        run: |
+          BRANCH="chore/upstream-omarchy-sync"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add UPSTREAM.json install/omarchy-base.packages install/omarchy-server.packages install/omarchy-server.dropped install/omarchy-server-extra.packages
+          git commit -m "chore(upstream): sync omacom/omarchy manifests (${UPSTREAM_SHA})"
+          git push --force-with-lease origin "$BRANCH"
+
+          TITLE="chore(upstream): sync omacom/omarchy manifests (${UPSTREAM_SHA})"
+          existing=$(gh pr list --head "$BRANCH" --state open --json number -q '.[0].number' || true)
+          if [[ -n $existing ]]; then
+            gh pr edit "$existing" --title "$TITLE" --body-file /tmp/upstream-sync-report.md
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "$TITLE" \
+              --body-file /tmp/upstream-sync-report.md
+          fi
