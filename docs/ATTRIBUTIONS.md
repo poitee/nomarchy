@@ -1,12 +1,18 @@
 # Attributions & Provenance
 
-Nomarchy (`omarchy-server`) builds directly on existing open-source ecosystems and specifies clear boundaries between upstream software, targeted ecosystem projects, and original work authored in this repository.
+## Independence & Non-Affiliation Disclaimer
+
+**Nomarchy is NOT Omarchy.** Nomarchy (`nomarchy-server`) is an independent, unofficial community headless Arch Linux server OS. It is not affiliated with, endorsed by, sponsored by, or maintained by **Omarchy** (`omacom/omarchy`), **Basecamp**, or **37signals**.
+
+For technical compatibility with upstream Arch/`pkgs.omarchy.org` packages, unit dependencies, and local AI ecosystem tools, Nomarchy retains internal paths and identifiers such as `/usr/share/omarchy`, `/etc/omarchy-*`, `omarchy-*.slice`, `omarchy-*.service`, and `omarchy-server-status`.
+
+Nomarchy builds directly on existing open-source ecosystems and specifies clear boundaries between upstream software, targeted ecosystem projects, and original work authored in this repository.
 
 ## Upstream Projects & Open-Source Foundations
 
 | Area / Component | Upstream Attribution | Role in Nomarchy |
 |---|---|---|
-| Base distribution, edition structure, kernel (`linux-omarchy`), ALPM baseline | **Omarchy** ([omacom/omarchy](https://github.com/omacom/omarchy), `omacom/omarchy-pkgs`) & **Arch Linux** (`pacman`, `libalpm`, `mkinitcpio`, `arch-install-scripts`) | Core OS baseline, package split baseline, and upstream target for `edition: server` |
+| Base distribution, edition structure, kernel (`linux-omarchy`), ALPM baseline | **Omarchy** ([omacom/omarchy](https://github.com/omacom/omarchy), `omacom/omarchy-pkgs`) & **Arch Linux** (`pacman`, `libalpm`, `mkinitcpio`, `arch-install-scripts`) | Core OS baseline, package split baseline, and upstream package baseline tracked for compatibility (independent/unofficial) |
 | Local AI runtime, routing gateway & model registry (targeted by RFC & manifests) | **0xSero** (`0xSero/omarchy-local-ai`, `0xSero/harness-bridge`), **Sybil Solutions** (`sybil-solutions/gateway`, `sybil-solutions/local-ai-registry`) | Model serving, inference socket protocols, and local AI gateway alignment in [RFC-omarchy-server-ai.md](RFC-omarchy-server-ai.md) |
 | Sandboxed agent orchestrator (role manifest target) | **herdr** (`herdrdev/herdr-core`) | Referenced in [agent-worker.packages](../install/server/roles/agent-worker.packages) |
 | Workspace namespace & filesystem sandbox | **Bubblewrap** ([containers/bubblewrap](https://github.com/containers/bubblewrap)) | Underlying sandboxing primitive invoked by `omarchy-sandbox-run` (`--net none`, `--perms 0000`) |

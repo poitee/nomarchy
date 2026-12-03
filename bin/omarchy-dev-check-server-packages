@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate Omarchy Server base+extra+role package split against baseline and pacman."""
+"""Validate Nomarchy headless base+extra+role package split against baseline and pacman."""
 
 import argparse
 import pathlib

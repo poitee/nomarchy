@@ -439,7 +439,7 @@ fn render_preview_pane(frame: &mut Frame, app: &App, pal: Palette, area: Rect) {
             ));
             lines.push(kv(pal, "Active Roles", &h.roles.join(", "), pal.text));
             lines.push(Line::raw(""));
-            lines.push(section_hdr(pal, "Omarchy Workflows"));
+            lines.push(section_hdr(pal, "Nomarchy Workflows"));
             lines.push(bullet(pal, "Safe Upgrade", "Optional snapper snapshot + -Syu"));
             lines.push(bullet(pal, "fzf Browser", "Live pacman -Sii / yay -Sii preview"));
             lines.push(bullet(pal, "Keyrings", "Refresh archlinux + omarchy keyrings"));

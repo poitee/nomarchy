@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded-latency headless Omarchy Server status (--json or BBS banner)."""
+"""Bounded-latency headless Nomarchy Server status (--json or BBS banner)."""
 
 import argparse
 import json
@@ -78,7 +78,7 @@ def main() -> int:
         svc_cnt = "?"
 
     print(
-        f"=== Omarchy Server ({host}) | kernel {kver} | load {load1} | "
+        f"=== Nomarchy ({host}) | kernel {kver} | load {load1} | "
         f"RAM {mem_used}/{mem_tot} MiB | svcs {svc_cnt} | maint {maint_state} ==="
     )
     return 0

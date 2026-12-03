@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compute Omarchy Server cgroup v2 slice memory and CPU limits from host topology."""
+"""Compute Nomarchy cgroup v2 slice memory and CPU limits from host topology."""
 
 import argparse
 import json

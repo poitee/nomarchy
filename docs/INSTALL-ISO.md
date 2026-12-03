@@ -1,6 +1,9 @@
 # ISO Installation Walkthrough
 
-Install **Nomarchy (Omarchy Server Edition)** onto bare-metal hardware or a virtual machine using the headless live ISO (`nomarchy-server-<version>-x86_64.iso`). Every screenshot below was captured directly from a real UEFI QEMU+KVM installation of the live ISO.
+> [!NOTE]
+> **Independent Project — Not Omarchy:** Nomarchy is an independent, unofficial headless Arch Linux server OS and is **not** affiliated with or endorsed by Omarchy (`omacom/omarchy`), Basecamp, or 37signals.
+
+Install **Nomarchy** onto bare-metal hardware or a virtual machine using the headless live ISO (`nomarchy-server-<version>-x86_64.iso`). Every screenshot below was captured directly from a real UEFI QEMU+KVM installation of the live ISO.
 
 ## Prerequisites
 

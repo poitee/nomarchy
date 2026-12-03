@@ -78,7 +78,7 @@ impl ThemeId {
             Self::Kanagawa => "Sumi ink dark blue with wave aqua & autumn gold",
             Self::Everforest => "Muted forest dark with sage green & soft coral",
             Self::RosePine => "Soho midnight with foam cyan, gold & muted rose",
-            Self::MatteBlack => "Pure black high-contrast minimal Omarchy dark theme",
+            Self::MatteBlack => "Pure black high-contrast minimal dark theme",
         }
     }
 

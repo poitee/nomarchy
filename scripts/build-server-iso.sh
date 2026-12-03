@@ -192,7 +192,8 @@ fi
 install -m 0755 "$REPO/iso/nomarchy-install" "$PROFILE_DIR/airootfs/usr/local/bin/nomarchy-install"
 
 cat > "$PROFILE_DIR/airootfs/etc/motd" <<'EOF'
-=== Nomarchy (Omarchy Server Edition) Live Installer ===
+=== Nomarchy Headless Server Live Installer ===
+(Independent Arch Linux server OS — not affiliated with Omarchy)
 Guided setup:   nomarchy-install
 Unattended:     nomarchy-install --disk /dev/sdX --hostname nomarchy-server --github-user <gh-user>
 Cloud-init:     nomarchy-install --disk /dev/sdX --generic

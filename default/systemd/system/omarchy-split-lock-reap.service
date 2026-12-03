@@ -1,6 +1,6 @@
 # /usr/lib/systemd/system/omarchy-split-lock-reap.service (shipped in Stage-0 omarchy 4.5.x & Stage-1 omarchy-core; enabled on BOTH editions via /usr/lib/systemd/system-preset/80-omarchy-core.preset)
 [Unit]
-Description=Omarchy Pre-Boot Stale ALPM Lock Reaper
+Description=Nomarchy Pre-Boot Stale ALPM Lock Reaper
 DefaultDependencies=no
 ConditionPathExists=/var/lib/pacman/db.lck
 After=local-fs.target

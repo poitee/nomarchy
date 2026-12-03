@@ -1,6 +1,6 @@
 # Nomarchy Benchmarks
 
-Real-VM interleaved A/B benchmarks comparing **Nomarchy Server Edition** (`nomarchy-server`) against a live **Desktop Omarchy** AI VM on the same QEMU/KVM (`q35`, `OVMF`, `virtio-scsi-single`, `cpu=host`, Dual Xeon E5-2650 v3) hypervisor host.
+Real-VM interleaved A/B benchmarks comparing **Nomarchy** (`nomarchy-server`, an independent, unofficial headless Arch Linux server OS not affiliated with Omarchy) against a live **Desktop Omarchy** AI VM on the same QEMU/KVM (`q35`, `OVMF`, `virtio-scsi-single`, `cpu=host`, Dual Xeon E5-2650 v3) hypervisor host.
 
 ## Methodology & Invariants
 

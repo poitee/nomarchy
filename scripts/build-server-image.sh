@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a bootable UEFI/Btrfs Omarchy Server qcow2 image ($OMARCHY_BUILD_DIR/nomarchy-server.qcow2)
+# Build a bootable UEFI/Btrfs Nomarchy Server qcow2 image ($OMARCHY_BUILD_DIR/nomarchy-server.qcow2)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -119,7 +119,7 @@ echo "Installing ${#PKGS[@]} requested server packages via pacstrap -c -P..."
 echo "=== [3/7] Running pacstrap ==="
 pacstrap -c -P "$MNT" "${PKGS[@]}"
 
-echo "=== [4/7] Installing Omarchy Server files & configuration ==="
+echo "=== [4/7] Installing Nomarchy Server files & configuration ==="
 mkdir -p "$MNT/usr/share/omarchy/bin" \
   "$MNT/usr/share/omarchy/lib/server" \
   "$MNT/usr/share/omarchy/install/server/roles" \
@@ -346,7 +346,7 @@ system_info:
   default_user:
     name: owner
     lock_passwd: true
-    gecos: Omarchy Server Owner
+    gecos: Nomarchy Server Owner
     groups: [wheel, kvm, render, docker, omarchy-ai-ops, omarchy-agent-acct]
     sudo: ["ALL=(ALL) NOPASSWD:ALL"]
     shell: /bin/bash
@@ -373,7 +373,7 @@ EOF
 fi
 cat > "$MNT/etc/issue" <<'EOF'
 
-Nomarchy (\n) - Omarchy Server Edition | Kernel \r (\l)
+Nomarchy (\n) - Independent Headless Linux Server | Kernel \r (\l)
 IPv4: \4   IPv6: \6
 
 Connect via SSH: ssh owner@\4

@@ -2,7 +2,7 @@
 pkgname=nomarchy-server
 pkgver=${NOMARCHY_PKGVER:-0.1.1}
 pkgrel=1
-pkgdesc="Headless Arch/Omarchy server profile, device lockdown, sandbox launcher, and Ratatui management TUI"
+pkgdesc="Independent headless Arch Linux server profile, device lockdown, sandbox launcher, and Ratatui TUI (unofficial; not affiliated with Omarchy)"
 arch=('x86_64')
 url="https://github.com/poitee/nomarchy"
 license=('MIT')

@@ -279,7 +279,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                     format!("Upgrade command: {}", upgrade_cmd),
                     String::new(),
                     "Optionally creates a Btrfs snapper snapshot first (when snapper is configured),".into(),
-                    "then runs an interactive full upgrade across official Arch/Omarchy (+ AUR) repos.".into(),
+                    "then runs an interactive full upgrade across Arch, pkgs.omarchy.org, & AUR repos.".into(),
                 ],
                 spec,
             }
@@ -311,7 +311,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             }
             let script = s(
                 "mapfile -t pkg_arr < <(pacman -Slq | sort -u | fzf --multi --height=100% --border \
-                   --header='Official Arch/Omarchy Repos · Tab=multi-select · Enter=install · Esc=cancel' \
+                   --header='Arch & pkgs.omarchy.org Repos · Tab=multi-select · Enter=install · Esc=cancel' \
                    --preview='pacman -Sii {1} 2>/dev/null' --preview-window=right:55%:wrap || true); \
                  if (( ${#pkg_arr[@]} > 0 )); then \
                    printf 'Installing: %s\\n' \"${pkg_arr[*]}\"; \
@@ -564,7 +564,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
 
         ActionId::InstallDevRuntimes => ActionOutcome::OpenChecklist {
             kind: ChecklistKind::InstallDevRuntimes,
-            title: "Install Language Runtimes via mise (Omarchy dev-env)".into(),
+            title: "Install Language Runtimes via mise".into(),
             help: "Space to toggle languages, Enter to install globally via `mise use --global <lang>@latest`.".into(),
             single_select: false,
             options: vec![
@@ -921,7 +921,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
         ActionId::SetDefaultAgent => ActionOutcome::OpenPicker {
             kind: PickerKind::DefaultAgent,
             title: "Select Default AI Agent (~/.config/omarchy/default-agent)".into(),
-            help: "Sets the default coding agent harness used by Omarchy / Nomarchy shortcuts.".into(),
+            help: "Sets the default coding agent harness used by Nomarchy shortcuts.".into(),
             options: host
                 .agents
                 .iter()
@@ -1167,7 +1167,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 ChecklistOption {
                     id: "server-base".into(),
                     label: "server-base (always recommended)".into(),
-                    detail: "Core headless Omarchy Server profile".into(),
+                    detail: "Core headless Nomarchy Server profile".into(),
                     checked: true,
                 },
                 ChecklistOption {
@@ -1538,7 +1538,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
 
         ActionId::SwitchTuiTheme => ActionOutcome::OpenPicker {
             kind: PickerKind::TuiTheme,
-            title: "Switch Nomarchy TUI Theme (Omarchy Palettes)".into(),
+            title: "Switch Nomarchy TUI Theme".into(),
             help: "Changes the TUI palette immediately & saves to ~/.config/nomarchy/theme (Tip: press 't' anytime to cycle).".into(),
             options: ThemeId::ALL
                 .iter()

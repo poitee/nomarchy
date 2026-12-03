@@ -1,6 +1,6 @@
 # Nomarchy Management TUI (`nomarchy`)
 
-`nomarchy` is a single-binary Rust and Ratatui terminal management interface for **Nomarchy (Omarchy Server Edition)**. It compiles to an ~890 KiB (`< 1 MiB`) stripped binary (`opt-level = "z"`, LTO, zero extra server runtime packages beyond base glibc) and bundles live host telemetry, rolling sparkline graphs, fuzzy action search, package/runtime management, Local AI setup, agent workspace tools, cgroup slice controls, security lockdown audits, and Omarchy color themes into one SSH- and serial-friendly workflow.
+`nomarchy` is a single-binary Rust and Ratatui terminal management interface for **Nomarchy** (an independent, unofficial headless Arch Linux server OS; not affiliated with Omarchy). It compiles to an ~890 KiB (`< 1 MiB`) stripped binary (`opt-level = "z"`, LTO, zero extra server runtime packages beyond base glibc) and bundles live host telemetry, rolling sparkline graphs, fuzzy action search, package/runtime management, Local AI setup, agent workspace tools, cgroup slice controls, security lockdown audits, and 8 built-in dark color themes into one SSH- and serial-friendly workflow.
 
 ---
 
@@ -32,7 +32,7 @@ sudo ./bin/nomarchy --install /usr/local/bin/nomarchy
 
 ### Building & Testing from Source
 
-On an Arch Linux or Omarchy host with `rust` installed:
+On an Arch Linux host with `rust` installed:
 
 ```bash
 cargo build --release --locked --manifest-path tui/Cargo.toml
@@ -86,11 +86,11 @@ Entering any submenu (such as `[7] Security, Lockdown & NBDE` above) updates the
 
 Pressing `/` from the menu or performance graphs opens the global Command Palette across all `79` actions in all `9` categories. Multi-token queries match against section names, titles, and subtitles simultaneously.
 
-### 5. Built-In Omarchy Themes (`t` or Switch TUI Theme)
+### 5. Built-In Dark Themes (`t` or Switch TUI Theme)
 
 ![Nomarchy TUI Theme Picker Modal](../assets/tui-05-themes.png)
 
-Eight Omarchy dark palettes are built in. Press `t` in Menu mode to cycle inline or open **System Setup & Networking -> Switch TUI Theme (Omarchy)** (`~/.config/nomarchy/theme` stores your selected slug):
+Eight dark terminal palettes are built in. Press `t` in Menu mode to cycle inline or open **System Setup & Networking -> Switch TUI Theme** (`~/.config/nomarchy/theme` stores your selected slug):
 
 | Slug (`--theme`) | Display Name | Style |
 |---|---|---|
@@ -101,7 +101,7 @@ Eight Omarchy dark palettes are built in. Press `t` in Menu mode to cycle inline
 | `kanagawa` | Kanagawa | Sumi ink dark blue with wave aqua & autumn gold |
 | `everforest` | Everforest | Muted forest dark with sage green & soft coral |
 | `rose-pine` | Rose Pine | Soho midnight with foam cyan, gold & muted rose |
-| `matte-black` | Matte Black | Pure black high-contrast minimal Omarchy dark theme |
+| `matte-black` | Matte Black | Pure black high-contrast minimal dark theme |
 
 ---
 
@@ -118,7 +118,7 @@ Eight Omarchy dark palettes are built in. Press `t` in Menu mode to cycle inline
 | `Esc` / `←` / `Backspace` / `h` | Return to parent menu |
 | `/` | Open global fuzzy Command Palette |
 | `g` | Switch to Live Performance Graphs |
-| `t` | Cycle Omarchy theme *(saves to `~/.config/nomarchy/theme` outside `--demo`)* |
+| `t` | Cycle TUI theme *(saves to `~/.config/nomarchy/theme` outside `--demo`)* |
 | `r` | Refresh host telemetry snapshot |
 | `q` or `Ctrl+C` | Quit `nomarchy` |
 
@@ -176,7 +176,7 @@ Eight Omarchy dark palettes are built in. Press `t` in Menu mode to cycle inline
 | Item | Badge | Purpose |
 |---|---|---|
 | Safe Snapshot-Backed Upgrade | `[sudo·TTY]` | Optional Btrfs snapshot + `yay`/`pacman -Syu` |
-| Check Available Updates | `[view]` | List pending official Arch, Omarchy & AUR updates safely |
+| Check Available Updates | `[view]` | List pending Arch, `pkgs.omarchy.org` & AUR updates safely |
 | Browse & Install Official (fzf) | `[sudo·TTY]` | Fuzzy official repo browser with live `pacman -Sii` preview |
 | Browse & Install AUR (fzf) | `[sudo·TTY]` | Fuzzy-browse AUR packages via `yay` with live metadata preview |
 | Browse & Remove Packages (fzf) | `[sudo·TTY]` | Fuzzy-select installed packages with `pacman -Qi` preview -> `-Rns` |
@@ -265,7 +265,7 @@ Eight Omarchy dark palettes are built in. Press `t` in Menu mode to cycle inline
 | Network Interfaces, Routes & DNS | `[view]` | Inspect `ip -br addr`, routing table & `systemd-resolved` status |
 | Launch lazydocker (Containers) | `[TTY]` | Interactive container, image & log manager (requires Docker) |
 | Follow System Journal | `[TTY]` | Stream live systemd logs via `journalctl -f -n 80` |
-| Switch TUI Theme (Omarchy) | `[live]` | Choose from all 8 Omarchy dark palettes |
+| Switch TUI Theme | `[live]` | Choose from all 8 built-in dark palettes |
 
 ### 9. Storage, Snapshots & Backups
 

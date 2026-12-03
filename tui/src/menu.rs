@@ -335,19 +335,19 @@ const STATUS_PERF_ITEMS: &[MenuItem] = &[
 const PACKAGES_ITEMS: &[MenuItem] = &[
     MenuItem {
         title: "Safe Snapshot-Backed Upgrade",
-        subtitle: "Omarchy-style upgrade: optional Btrfs snapshot + yay/pacman -Syu",
+        subtitle: "Snapshot-backed upgrade: optional Btrfs snapshot + yay/pacman -Syu",
         badge: ItemBadge::SudoTty,
         target: MenuTarget::Action(ActionId::SafeSnapshotUpgrade),
     },
     MenuItem {
         title: "Check Available Updates",
-        subtitle: "List pending official Arch, Omarchy & AUR updates safely",
+        subtitle: "List pending Arch, pkgs.omarchy.org & AUR updates safely",
         badge: ItemBadge::ReadOnly,
         target: MenuTarget::Action(ActionId::CheckUpdates),
     },
     MenuItem {
         title: "Browse & Install Official (fzf)",
-        subtitle: "Omarchy-style fzf fuzzy browser with live pacman -Sii preview",
+        subtitle: "Interactive fzf fuzzy browser with live pacman -Sii preview",
         badge: ItemBadge::SudoTty,
         target: MenuTarget::Action(ActionId::FzfInstallOfficial),
     },
@@ -416,7 +416,7 @@ const DEV_ENV_ITEMS: &[MenuItem] = &[
     },
     MenuItem {
         title: "Install Language Runtimes (mise)",
-        subtitle: "Omarchy dev-env picker: Node, Bun, Deno, Python/uv, Go, Rust, Ruby, Zig",
+        subtitle: "Interactive dev-env picker: Node, Bun, Deno, Python/uv, Go, Rust, Ruby, Zig",
         badge: ItemBadge::Tty,
         target: MenuTarget::Action(ActionId::InstallDevRuntimes),
     },
@@ -712,7 +712,7 @@ const SETUP_SERVICES_ITEMS: &[MenuItem] = &[
         target: MenuTarget::Action(ActionId::FollowJournal),
     },
     MenuItem {
-        title: "Switch TUI Theme (Omarchy)",
+        title: "Switch TUI Theme",
         subtitle: "Tokyo Night, Catppuccin, Gruvbox, Nord, Kanagawa, Everforest, Rose Pine, Matte Black",
         badge: ItemBadge::Live,
         target: MenuTarget::Action(ActionId::SwitchTuiTheme),

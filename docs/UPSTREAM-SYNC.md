@@ -1,6 +1,6 @@
 # Upstream Omarchy Sync & Safe Fleet Upgrade Policy
 
-Nomarchy tracks upstream **Omarchy** (`omacom/omarchy@quattro`) and its signed `[omarchy]` Arch Linux repository (`https://pkgs.omarchy.org/stable/$arch`) without allowing desktop/GUI drift or breaking running headless servers.
+Nomarchy is an independent, unofficial community project (not affiliated with or endorsed by Omarchy) that defensively tracks upstream **Omarchy** (`omacom/omarchy@quattro`) and its signed `[omarchy]` Arch Linux repository (`https://pkgs.omarchy.org/stable/$arch`) for compatibility without allowing desktop/GUI drift or breaking running headless servers.
 
 ---
 

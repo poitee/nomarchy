@@ -1,5 +1,5 @@
 [Unit]
-Description=Omarchy Zero-Trust Egress Caddy Broker
+Description=Nomarchy Zero-Trust Egress Caddy Broker
 After=network-online.target systemd-tmpfiles-setup.service
 Wants=network-online.target
 

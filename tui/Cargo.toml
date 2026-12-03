@@ -2,7 +2,7 @@
 name = "nomarchy"
 version = "0.1.0"
 edition = "2024"
-description = "Headless server management TUI for Nomarchy (Omarchy Server Edition)"
+description = "Headless server management TUI for Nomarchy (independent Arch Linux server OS; not affiliated with Omarchy)"
 license = "MIT"
 
 [[bin]]

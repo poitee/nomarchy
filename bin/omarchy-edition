@@ -1,5 +1,5 @@
 #!/bin/bash
-# omarchy:summary=Validate and print the active Omarchy edition
+# omarchy:summary=Validate and print the active server edition
 # omarchy:edition=common
 # omarchy:args=[--json]
 

@@ -1,5 +1,8 @@
 # RFC: Omarchy Server — AI & Agentic Edition
 
+> [!IMPORTANT]
+> **Historical Design Context — Nomarchy is NOT Omarchy:** This RFC is the architectural specification for **Nomarchy**, an independent, unofficial community headless Arch Linux server OS. Nomarchy is **not** affiliated with, endorsed by, or maintained by Omarchy (`omacom/omarchy`), Basecamp, or 37signals. The historical RFC title and internal `omarchy-*` / `/usr/share/omarchy` naming reflect upstream package compatibility targets only.
+
 - **Status:** Draft v93 (Arena-Synthesized + Hardened for Upstream Convergence)
 - **Working Codename:** `nomarchy` -> **Upstream Target:** `omacom/omarchy` (`edition: server`) + `omacom/omarchy-pkgs` + `0xSero/omarchy-local-ai` + `sybil-solutions/gateway` + `sybil-solutions/local-ai-registry`
 - **Target Baseline:** Arch Linux (`linux-omarchy` `7.2.15-1`), Omarchy `4.5.0-3` (`systemd` `262.1`, `limine`, `limine-entry-tool`, `limine-mkinitcpio-hook` `1.40.0-2`, `snapper`, `containerd` `2.4.2`, `podman` `6.1.4`, `crun` `1.30.1`, `libkrun` `1.19.6`), Docker (`CgroupDriver: systemd`), Tailscale `1.104.2` (`serve unix:`, `--auth-key=file:`)

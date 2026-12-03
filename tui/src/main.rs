@@ -45,7 +45,8 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "nomarchy {} — Headless Server Management TUI for Nomarchy (Omarchy Server Edition)\n\n\
+                    "nomarchy {} — Headless Server Management TUI for Nomarchy\n  \
+                     Independent headless Arch Linux server OS (unofficial; not affiliated with Omarchy)\n\n\
                      Usage:\n  nomarchy [options]\n\n\
                      Options:\n  \
                      --perf            Open directly in Live Performance Graphs view\n  \
@@ -693,7 +694,7 @@ mod tests {
         setup_app.theme = theme::ThemeId::GruvboxDark;
         setup_app.handle_key(key(KeyCode::Char('8')));
         setup_app.trigger_action(menu::ActionId::SwitchTuiTheme);
-        let s_theme = capture(&setup_app, "05-setup-themes", "nomarchy — System Setup & Omarchy Themes (Gruvbox Dark)");
+        let s_theme = capture(&setup_app, "05-setup-themes", "nomarchy — System Setup & Themes (Gruvbox Dark)");
 
         let screens = [
             ("live", "1. Main Menu (Live)", s_live),

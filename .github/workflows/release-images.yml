@@ -249,7 +249,9 @@ jobs:
           cat > /tmp/release-notes.md <<EOF
           ## Nomarchy ${RELEASE_TAG}
 
-          Headless Arch/Omarchy Server builds (\`edition: server\`, version \`${BUILD_VERSION}\`):
+          > **Independent Project:** Nomarchy is an unofficial community headless Arch Linux server OS and is **not** affiliated with or endorsed by Omarchy (\`omacom/omarchy\`).
+
+          Headless Nomarchy Server builds (\`edition: server\`, version \`${BUILD_VERSION}\`):
           - **\`nomarchy-server-${BUILD_VERSION}-x86_64.iso\`**: Bootable UEFI/BIOS headless live installer with \`nomarchy-install\`.
           - **\`nomarchy-server-${BUILD_VERSION}-x86_64.qcow2\`**: Generic \`cloud-init\` VM disk image (empty \`machine-id\`, password locked, SSH keys injected at first boot).
           - **\`nomarchy-server-*.pkg.tar.zst\`**: Signed/attested Arch package for in-place \`pacman -U\` upgrades on running servers (\`backup=()\` protects \`/etc\` overrides).

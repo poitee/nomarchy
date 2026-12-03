@@ -4,7 +4,10 @@
 
 [![CI](https://github.com/poitee/nomarchy/actions/workflows/ci.yml/badge.svg)](https://github.com/poitee/nomarchy/actions/workflows/ci.yml)
 
-Headless Arch/Omarchy Linux server profile (`edition: server`) tuned for private local inference and isolated multi-agent development workspaces.
+> [!IMPORTANT]
+> **Independent Project — Not Omarchy:** **Nomarchy** is an independent, unofficial community headless Arch Linux server OS. It is **not** Omarchy, and is **not** affiliated with, endorsed by, sponsored by, or maintained by Omarchy (`omacom/omarchy`), Basecamp, or 37signals. Nomarchy tracks the Arch Linux and `pkgs.omarchy.org` package ecosystems for compatibility and retains internal `/usr/share/omarchy` and `omarchy-*` paths strictly for technical interoperability with upstream packages and ecosystem tools.
+
+Independent, unofficial headless Arch Linux server OS (`edition: server`) tuned for private local inference and isolated multi-agent development workspaces.
 
 [ISO Install Walkthrough](docs/INSTALL-ISO.md) · [Management TUI](docs/TUI.md) · [Features](docs/FEATURES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Upstream Sync](docs/UPSTREAM-SYNC.md) · [Attributions](docs/ATTRIBUTIONS.md) · [RFC Specification](docs/RFC-omarchy-server-ai.md)
 
@@ -37,7 +40,7 @@ All numbers below come from interleaved real-VM A/B runs on the same KVM/OVMF ho
 ## Key Features
 
 - **Zero-GUI Server Profile:** Drops `109` desktop packages (`392` total installed, `0` display servers, `0` Docker in `base`/`agent-worker` roles), verified by [omarchy-dev-check-server-packages](bin/omarchy-dev-check-server-packages).
-- **Single-Binary Rust Management TUI (`nomarchy`):** [tui/](tui/) compiles to a `<1 MiB` stripped Ratatui binary (zero extra server runtime packages) with Omarchy-style menus (`1–9` jump, `/` fuzzy command palette, `g` live CPU/RAM/Disk/Net/GPU sparklines, `t` live Omarchy themes), `fzf` Arch/AUR package browsers, `mise` dev-env & container DB provisioning, `0xSero` Local AI & agent workspace management, device lockdown audits, DNS/timezone/sudo/restic setup, and `--ascii` serial console support.
+- **Single-Binary Rust Management TUI (`nomarchy`):** [tui/](tui/) compiles to a `<1 MiB` stripped Ratatui binary (zero extra server runtime packages) with keyboard-driven menus (`1–9` jump, `/` fuzzy command palette, `g` live CPU/RAM/Disk/Net/GPU sparklines, `t` live dark themes), `fzf` Arch/AUR package browsers, `mise` dev-env & container DB provisioning, `0xSero` Local AI & agent workspace management, device lockdown audits, DNS/timezone/sudo/restic setup, and `--ascii` serial console support.
 - **Zero-`0666` Device Lockdown:** [sync-device-lockdown](boot/sync-device-lockdown) + [omarchy-device-lockdown](initcpio/install/omarchy-device-lockdown) enforce `0660` permissions on `/dev/kvm`, `vhost-*`, `vsock`, DRM render nodes, and Docker sockets across initramfs, udev, and `tmpfiles.d`.
 - **Fast Workspace Sandbox (`bwrap` C Launcher):** [omarchy-sandbox-run.c](lib/server/omarchy-sandbox-run.c) runs `--net none` jobs with `~9–13 ms` overhead while validating `--workspace` bind mounts and shielding `/data/agent-accounts` behind `--perms 0000 --tmpfs`.
 - **Zero-Trust Egress Broker:** [egress-caddy-run](lib/server/egress-caddy-run) + Caddy UNIX-socket configs route `--net gateway-only` workers without exposing host LAN interfaces.
@@ -50,7 +53,7 @@ See [docs/FEATURES.md](docs/FEATURES.md) for the complete component breakdown.
 
 ## Management TUI (`nomarchy`)
 
-Run `nomarchy` over SSH or a serial console (`nomarchy --ascii`) for a `< 1 MiB` Ratatui server dashboard with `500 ms` rolling CPU/RAM/Disk/Net/GPU sparklines, fuzzy `/` command search across all `79` actions, `fzf` Arch/AUR package browsers, `mise` dev-env & database provisioning, `0xSero` Local AI setup, device lockdown audits, and 8 built-in Omarchy themes.
+Run `nomarchy` over SSH or a serial console (`nomarchy --ascii`) for a `< 1 MiB` Ratatui server dashboard with `500 ms` rolling CPU/RAM/Disk/Net/GPU sparklines, fuzzy `/` command search across all `79` actions, `fzf` Arch/AUR package browsers, `mise` dev-env & database provisioning, `0xSero` Local AI setup, device lockdown audits, and 8 built-in dark themes.
 
 [![Nomarchy Management TUI Main Menu](assets/tui-01-main-menu.png)](docs/TUI.md)
 [![Nomarchy Management TUI Live Performance Graphs](assets/tui-02-perf-graphs.png)](docs/TUI.md)
@@ -70,7 +73,7 @@ See [docs/TUI.md](docs/TUI.md) for all 5 screenshots, CLI flags, keyboard shortc
 
 ### 1. Prerequisites (Build Host)
 
-On an Arch Linux / Omarchy build host:
+On an Arch Linux build host:
 
 ```bash
 sudo pacman -S --needed \
@@ -222,4 +225,4 @@ sudo ./scripts/build-server-iso.sh --version v0.1.0 --out /var/tmp/nomarchy-iso-
 
 ## Attributions Summary
 
-Nomarchy targets **Omarchy** (`omacom/omarchy`, `omacom/omarchy-pkgs`) and **Arch Linux**, aligns its inference/gateway protocol with **0xSero** (`omarchy-local-ai`, `harness-bridge`), **Sybil Solutions** (`gateway`, `local-ai-registry`), and **herdr** (`herdr-core`), and builds on Bubblewrap, Caddy, crun/Podman/libkrun, Git, OpenSSH, Tailscale, and systemd. Full component-by-component attributions are listed in [docs/ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md).
+Nomarchy is an independent, unofficial community project (not affiliated with Omarchy, Basecamp, or 37signals) built on **Arch Linux** that tracks upstream manifests and packages from **Omarchy** (`omacom/omarchy`, `omacom/omarchy-pkgs`) for compatibility. It aligns its inference/gateway protocol with **0xSero** (`omarchy-local-ai`, `harness-bridge`), **Sybil Solutions** (`gateway`, `local-ai-registry`), and **herdr** (`herdr-core`), and builds on Bubblewrap, Caddy, crun/Podman/libkrun, Git, OpenSSH, Tailscale, and systemd. Full component-by-component attributions are listed in [docs/ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md).

@@ -1,3 +1,3 @@
 [Unit]
-Description=Omarchy Server Agent Control Plane Slice
+Description=Nomarchy Server Agent Control Plane Slice
 Before=slices.target

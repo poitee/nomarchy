@@ -1,3 +1,3 @@
 [Unit]
-Description=Omarchy Server Transient Agent Jobs Slice
+Description=Nomarchy Server Transient Agent Jobs Slice
 Before=slices.target

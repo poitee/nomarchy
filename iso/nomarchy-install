@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install Nomarchy (Omarchy Server Edition) onto a target block device from the live ISO.
+# Install Nomarchy (independent headless Arch Linux server OS; not affiliated with Omarchy) onto a target block device.
 set -euo pipefail
 
 NOMARCHY_SHARE="${NOMARCHY_SHARE:-/usr/share/nomarchy}"
@@ -136,7 +136,8 @@ run_wizard() {
   chmod 0700 "$TMP_STAGE"
 
   echo "================================================================"
-  echo "  Nomarchy (Omarchy Server Edition) — Guided Installer"
+  echo "  Nomarchy — Headless Server Guided Installer"
+  echo "  (Independent Arch Linux server OS — not affiliated with Omarchy)"
   echo "================================================================"
 
   check_network_screen
@@ -372,7 +373,7 @@ chmod 0755 "$MNT" "$MNT/boot" "$MNT/home" "$MNT/data"
 PART2_UUID=$(blkid -s PARTUUID -o value "$ROOT_PART")
 [[ -n $PART2_UUID ]] || { echo "Failed to read PARTUUID for $ROOT_PART" >&2; exit 1; }
 
-echo "=== [2/6] Installing Omarchy Server packages ==="
+echo "=== [2/6] Installing Nomarchy Server packages ==="
 mkdir -p "$MNT/etc/default" "$MNT/boot/EFI/BOOT"
 if [[ $GENERIC_MODE -eq 1 ]]; then
   printf 'uninitialized\n' > "$MNT/etc/machine-id"
@@ -586,7 +587,7 @@ ln -sf ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
 
 cat > "$MNT/etc/issue" <<EOF
 
-Nomarchy (\n) - Omarchy Server Edition | Kernel \r (\l)
+Nomarchy (\n) - Independent Headless Linux Server | Kernel \r (\l)
 IPv4: \4   IPv6: \6
 
 Connect via SSH: ssh ${ADMIN_USER}@\4
@@ -650,7 +651,7 @@ system_info:
   default_user:
     name: ${ADMIN_USER}
     lock_passwd: true
-    gecos: Omarchy Server Owner
+    gecos: Nomarchy Server Owner
     groups: [wheel, kvm, render, docker, omarchy-ai-ops, omarchy-agent-acct]
     sudo: ["ALL=(ALL) NOPASSWD:ALL"]
     shell: /bin/bash
