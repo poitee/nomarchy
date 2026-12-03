@@ -1,0 +1,24 @@
+# /etc/omarchy-local-ai/Caddyfile.serve (launched by omarchy-ai-serve.service as UID 60015)
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+http:// {
+	bind unix//run/omarchy-ai-serve/serve.sock|0660
+	handle /.well-known/omarchy-local-ai.json {
+		header Cache-Control "no-store"
+		reverse_proxy unix//run/omarchy-ai/serve-router.sock
+	}
+	@deployment path_regexp ^/d/[^/]+/v1/
+	handle @deployment {
+		reverse_proxy unix//run/omarchy-ai/serve-router.sock
+	}
+	handle /v1/* {
+		reverse_proxy unix//run/omarchy-ai/serve-router.sock
+	}
+	handle {
+		respond "forbidden" 403
+	}
+}

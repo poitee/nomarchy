@@ -1,0 +1,15 @@
+#!/bin/bash
+# omarchy:summary=Pre-boot reaper for prior-boot stale /var/lib/pacman/db.lck (mtime < btime)
+# omarchy:edition=common
+
+set -euo pipefail
+
+lck="/var/lib/pacman/db.lck"
+[[ -e $lck || -L $lck ]] || exit 0
+
+btime=$(awk '/^btime / {print $2; exit}' /proc/stat)
+mtime=$(stat -c '%Y' -- "$lck" 2>/dev/null || echo 0)
+
+if [[ -n $btime && -n $mtime ]] && (( mtime < btime )); then
+  rm -f -- "$lck"
+fi

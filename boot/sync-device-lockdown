@@ -1,0 +1,2151 @@
+#!/usr/bin/env python3
+import argparse, errno, fnmatch, functools, os, pathlib, posixpath, re, shlex, stat, subprocess, sys, tempfile
+
+HEADER = "# Managed by /usr/lib/omarchy/server/sync-device-lockdown (omarchy-settings-server)"
+REQ_UDEV = {"renderD*", "kfd", "accel", "kvm", "vhost-vsock", "vhost-net", "vsock"}
+REQ_STATIC = {"kvm", "vhost-vsock", "vhost-net"}
+REQ_TMPF = {"kvm", "vhost-net", "vhost-vsock"}
+REQ_TMPF_PATHS = {"/dev/kvm", "/dev/vhost-net", "/dev/vhost-vsock", "/dev/vsock"}
+
+PROTECTED_FAMILIES = (
+    ("drm",   "renderD",     True),
+    ("kfd",   "kfd",         False),
+    ("accel", "accel",       True),
+    ("misc",  "kvm",         False),
+    ("misc",  "vsock",       False),
+    ("misc",  "vhost-vsock", False),
+    ("misc",  "vhost-net",   False),
+)
+GLOB_META = frozenset("*?[\\")
+TMPF_GLOB_META = frozenset("*?[]{}\\%~")
+ALLOWED_MATCH_KEY_BASES = frozenset({
+    "ACTION", "SUBSYSTEM", "SUBSYSTEMS", "KERNEL", "ATTR", "ATTRS", "ENV", "TEST",
+})
+ALLOWED_ASSIGN_KEY_OPS = frozenset({
+    ("RUN", "+="),
+    ("GOTO", "="),
+    ("LABEL", "="),
+    ("ENV{ID_IGNORE_DISKSEQ}", "="),
+    ("IMPORT{builtin}", "="),
+    ("OPTIONS", "+="),
+    ("GROUP", "="),
+    ("MODE", "="),
+    ("SYMLINK", "+="),
+})
+ALLOWLIST_50_SYMLINK_SUB = {
+    (("SUBSYSTEM", "==", "virtio-ports"), ("KERNEL", "==", "vport*"), ("ATTR{name}", "==", "?*"), ("SYMLINK", "+=", "virtio-ports/$attr{name}")),
+}
+UACCESS_CHAIN_ENV = frozenset({
+    "ID_GPHOTO2", "libsane_matched", "ID_HPLIP", "ID_SMARTCARD_READER",
+    "ID_SECURITY_TOKEN", "ID_PDA", "ID_REMOTE_CONTROL", "COLOR_MEASUREMENT_DEVICE",
+    "DDC_DEVICE", "ID_SOFTWARE_RADIO", "ID_MAKER_TOOL", "ID_SIGNAL_ANALYZER",
+    "ID_DEBUG_APPLIANCE", "REMOVE_CMD", "DM_COOKIE", "ID_SEAT", "ID_AUTOSEAT",
+    "SYSTEMD_WANTS", "SYSTEMD_USER_WANTS",
+})
+ALLOWLIST_OTHER_UDEV_RULES = {
+    ("70-uaccess.rules", (("ENV{ID_GPHOTO2}", "==", "?*"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{libsane_matched}", "==", "yes"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{ID_HPLIP}", "==", "1"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{ID_SMARTCARD_READER}", "==", "?*"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{ID_SECURITY_TOKEN}", "==", "?*"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{ID_PDA}", "==", "?*"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{ID_REMOTE_CONTROL}", "==", "1"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{COLOR_MEASUREMENT_DEVICE}", "==", "?*"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{DDC_DEVICE}", "==", "?*"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{ID_SOFTWARE_RADIO}", "==", "?*"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{ID_MAKER_TOOL}", "==", "?*"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{ID_SIGNAL_ANALYZER}", "==", "?*"), ("ENV{DEVTYPE}", "==", "usb_device"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{ID_DEBUG_APPLIANCE}", "==", "?*"), ("TAG", "+=", "uaccess"), ("TAG", "+=", "xaccess-debug-appliance"))),
+    ("73-seat-late.rules", (("ENV{ID_SEAT}", "==", ""), ("ENV{ID_AUTOSEAT}", "==", "1"), ("ENV{ID_FOR_SEAT}", "!=", ""), ("ENV{ID_SEAT}", "=", "seat-$env{ID_FOR_SEAT}"))),
+    ("73-seat-late.rules", (("ENV{ID_SEAT}", "!=", ""), ("TAG", "+=", "$env{ID_SEAT}"))),
+    ("73-seat-late.rules", (("TAG", "==", "uaccess|xaccess-*"), ("ENV{MAJOR}", "!=", ""), ("RUN{builtin}", "+=", "uaccess"))),
+    ("80-drivers.rules", (("ENV{MODALIAS}", "==", "?*"), ("RUN{builtin}", "+=", "kmod load"))),
+    ("95-dm-notify.rules", (("ENV{DM_COOKIE}", "==", "?*"), ("RUN", "+=", "/usr/bin/dmsetup udevcomplete $env{DM_COOKIE}"))),
+    ("60-drm.rules", (("KERNEL", "==", "card*"), ("ENV{ID_PATH}", "==", "?*"), ("SYMLINK", "+=", "dri/by-path/$env{ID_PATH}-card"))),
+    ("60-drm.rules", (("KERNEL", "==", "card*"), ("ENV{ID_PATH_WITH_USB_REVISION}", "==", "?*"), ("SYMLINK", "+=", "dri/by-path/$env{ID_PATH_WITH_USB_REVISION}-card"))),
+    ("60-drm.rules", (("KERNEL", "==", "controlD*"), ("ENV{ID_PATH}", "==", "?*"), ("SYMLINK", "+=", "dri/by-path/$env{ID_PATH}-control"))),
+    ("60-drm.rules", (("KERNEL", "==", "controlD*"), ("ENV{ID_PATH_WITH_USB_REVISION}", "==", "?*"), ("SYMLINK", "+=", "dri/by-path/$env{ID_PATH_WITH_USB_REVISION}-control"))),
+    ("60-drm.rules", (("KERNEL", "==", "renderD*"), ("ENV{ID_PATH}", "==", "?*"), ("SYMLINK", "+=", "dri/by-path/$env{ID_PATH}-render"))),
+    ("60-drm.rules", (("KERNEL", "==", "renderD*"), ("ENV{ID_PATH_WITH_USB_REVISION}", "==", "?*"), ("SYMLINK", "+=", "dri/by-path/$env{ID_PATH_WITH_USB_REVISION}-render"))),
+    ("60-drm.rules", (("ACTION", "!=", "remove"), ("SUBSYSTEM", "==", "drm"), ("SUBSYSTEMS", "==", "pci|usb|platform"), ("IMPORT{builtin}", "=", "path_id"))),
+    ("13-dm-disk.rules", (("IMPORT{builtin}", "=", "blkid"),)),
+    ("13-dm-disk.rules", (("IMPORT{db}", "=", "ID_FS_TYPE"),)),
+    ("13-dm-disk.rules", (("IMPORT{db}", "=", "ID_FS_USAGE"),)),
+    ("13-dm-disk.rules", (("IMPORT{db}", "=", "ID_FS_UUID_ENC"),)),
+    ("13-dm-disk.rules", (("IMPORT{db}", "=", "ID_FS_LABEL_ENC"),)),
+    ("13-dm-disk.rules", (("IMPORT{db}", "=", "ID_PART_ENTRY_NAME"),)),
+    ("13-dm-disk.rules", (("IMPORT{db}", "=", "ID_PART_ENTRY_UUID"),)),
+    ("13-dm-disk.rules", (("IMPORT{db}", "=", "ID_PART_ENTRY_SCHEME"),)),
+    ("13-dm-disk.rules", (("IMPORT{db}", "=", "ID_PART_GPT_AUTO_ROOT"),)),
+    ("60-input-id.rules", (("KERNELS", "==", "input*"), ("ATTRS{id/bustype}", "==", "0003"), ("IMPORT{builtin}", "=", "hwdb 'id-input:usb:v$attr{id/vendor}p$attr{id/product}:name:$attr{name}:'"), ("GOTO", "=", "id_input_end"))),
+    ("60-input-id.rules", (("KERNELS", "==", "input*"), ("ATTRS{id/bustype}", "==", "0005"), ("IMPORT{builtin}", "=", "hwdb 'id-input:bluetooth:v$attr{id/vendor}p$attr{id/product}:name:$attr{name}:'"), ("GOTO", "=", "id_input_end"))),
+    ("60-input-id.rules", (("KERNELS", "==", "input*"), ("ATTRS{id/bustype}", "==", "0018"), ("IMPORT{builtin}", "=", "hwdb 'id-input:i2c:v$attr{id/vendor}p$attr{id/product}:name:$attr{name}:'"), ("GOTO", "=", "id_input_end"))),
+    ("71-seat.rules", (("TAG", "==", "seat"), ("ENV{ID_PATH}", "==", ""), ("IMPORT{builtin}", "=", "path_id"))),
+    ("73-seat-late.rules", (("ENV{ID_SEAT}", "==", ""), ("IMPORT{parent}", "=", "ID_SEAT"))),
+    ("99-systemd.rules", (("ENV{ID_SMARTCARD_READER}", "==", "?*"), ("TAG", "+=", "systemd"), ("ENV{SYSTEMD_WANTS}", "+=", "smartcard.target"), ("ENV{SYSTEMD_USER_WANTS}", "+=", "smartcard.target"))),
+    ("99-systemd.rules", (("ENV{SYSTEMD_MACHINE_TAG}", "==", "?*"), ("TAG", "+=", "systemd"), ("ENV{SYSTEMD_WANTS}", "+=", "systemd-machine-tag@$env{SYSTEMD_MACHINE_TAG}.service"))),
+}
+PROTECTED_SYMLINK_RELS = ("kvm", "vsock", "vhost-vsock", "vhost-net", "kfd", "dri/renderD", "accel/accel", "char/", "block/", "dri/by-")
+ALLOWLIST_50_STATIC_RULES = {
+    (("SUBSYSTEM", "==", "sound"), ("GROUP", "=", "audio"), ("OPTIONS", "+=", "static_node=snd/seq"), ("OPTIONS", "+=", "static_node=snd/timer")),
+    (("KERNEL", "==", "loop-control"), ("GROUP", "=", "disk"), ("OPTIONS", "+=", "static_node=loop-control")),
+    (("KERNEL", "==", "tun"), ("MODE", "=", "0666"), ("OPTIONS", "+=", "static_node=net/tun")),
+    (("KERNEL", "==", "fuse"), ("MODE", "=", "0666"), ("OPTIONS", "+=", "static_node=fuse")),
+    (("KERNEL", "==", "vfio"), ("MODE", "=", "0666"), ("OPTIONS", "+=", "static_node=vfio/vfio")),
+}
+ALLOWLIST_50_ENV = {
+    (("SUBSYSTEM", "==", "block"), ("KERNEL", "==", "md*"), ("ENV{ID_IGNORE_DISKSEQ}", "=", "1")),
+}
+ALLOWLIST_50_IMPORT = {
+    (("SUBSYSTEM", "==", "hidraw"), ("IMPORT{builtin}", "=", "hwdb")),
+    (("SUBSYSTEM", "==", "usb"), ("ENV{DEVTYPE}", "==", "usb_device"), ("IMPORT{builtin}", "=", "usb_id"), ("IMPORT{builtin}", "=", "hwdb --subsystem=usb")),
+    (("ENV{MODALIAS}", "!=", ""), ("IMPORT{builtin}", "=", "hwdb --subsystem=$env{SUBSYSTEM}")),
+    (("SUBSYSTEM", "==", "pci|usb|platform"), ("IMPORT{builtin}", "=", "path_id")),
+    (("SUBSYSTEM", "==", "net"), ("IMPORT{builtin}", "=", "net_driver")),
+    (("SUBSYSTEM", "==", "firewire"), ("TEST", "==", "units"), ("TEST", "==", "model"), ("IMPORT{builtin}", "=", "hwdb 'ieee1394:node:ven$attr{vendor}mo$attr{model}units$attr{units}'")),
+    (("SUBSYSTEM", "==", "firewire"), ("TEST", "==", "units"), ("TEST", "!=", "model"), ("IMPORT{builtin}", "=", "hwdb 'ieee1394:node:ven$attr{vendor}units$attr{units}'")),
+}
+ALLOWLIST_50_RUN = {
+    (("ACTION", "==", "remove"), ("ENV{REMOVE_CMD}", "!=", ""), ("RUN", "+=", "$env{REMOVE_CMD}")),
+}
+ALLOWLIST_50_GOTO = {
+    (("ACTION", "==", "remove"), ("GOTO", "=", "default_end")),
+    (("ACTION", "!=", "add"), ("GOTO", "=", "default_end")),
+}
+ALLOWLIST_50_LABEL = {
+    (("LABEL", "=", "default_end"),),
+}
+CANONICAL_50_RESTRICTED = {
+    (("SUBSYSTEM", "==", "drm"), ("KERNEL", "==", "renderD*"), ("GROUP", "=", "render"), ("MODE", "=", "0660")),
+    (("SUBSYSTEM", "==", "kfd"), ("GROUP", "=", "render"), ("MODE", "=", "0660")),
+    (("SUBSYSTEM", "==", "accel"), ("GROUP", "=", "render"), ("MODE", "=", "0660")),
+    (("KERNEL", "==", "kvm"), ("GROUP", "=", "kvm"), ("MODE", "=", "0660"), ("OPTIONS", "+=", "static_node=kvm")),
+    (("KERNEL", "==", "vsock"), ("GROUP", "=", "kvm"), ("MODE", "=", "0660")),
+    (("KERNEL", "==", "vhost-vsock"), ("GROUP", "=", "kvm"), ("MODE", "=", "0660"), ("OPTIONS", "+=", "static_node=vhost-vsock")),
+    (("KERNEL", "==", "vhost-net"), ("GROUP", "=", "kvm"), ("MODE", "=", "0660"), ("OPTIONS", "+=", "static_node=vhost-net")),
+}
+ALLOWLIST_50_WORLD = {
+    (("SUBSYSTEM", "==", "ptp"), ("GROUP", "=", "clock"), ("MODE", "=", "0664")),
+    (("SUBSYSTEM", "==", "tty"), ("KERNEL", "==", "ptmx"), ("GROUP", "=", "tty"), ("MODE", "=", "0666")),
+    (("SUBSYSTEM", "==", "tty"), ("KERNEL", "==", "tty"), ("GROUP", "=", "tty"), ("MODE", "=", "0666")),
+    (("SUBSYSTEM", "==", "input"), ("KERNEL", "==", "js[0-9]*"), ("MODE", "=", "0664")),
+    (("SUBSYSTEM", "==", "usb"), ("ENV{DEVTYPE}", "==", "usb_device"), ("MODE", "=", "0664")),
+    (("KERNEL", "==", "rfkill"), ("MODE", "=", "0664")),
+    (("KERNEL", "==", "tun"), ("MODE", "=", "0666"), ("OPTIONS", "+=", "static_node=net/tun")),
+    (("KERNEL", "==", "fuse"), ("MODE", "=", "0666"), ("OPTIONS", "+=", "static_node=fuse")),
+    (("KERNEL", "==", "vfio"), ("MODE", "=", "0666"), ("OPTIONS", "+=", "static_node=vfio/vfio")),
+}
+PROTECTED_DEV_EXACT = {"/dev/kvm", "/dev/vsock", "/dev/vhost-vsock", "/dev/vhost-net", "/dev/kfd"}
+PROTECTED_TMPF_ANCESTORS = {"/", "/dev", "/dev/dri", "/dev/accel", "/dev/char", "/dev/block"}
+
+CANONICAL_90_RESTRICTED = {
+    (("KERNEL", "==", "kvm"), ("GROUP", "=", "kvm"), ("MODE", "=", "0660")),
+    (("KERNEL", "==", "vhost-net"), ("GROUP", "=", "kvm"), ("MODE", "=", "0660")),
+    (("KERNEL", "==", "vhost-vsock"), ("GROUP", "=", "kvm"), ("MODE", "=", "0660")),
+    (("KERNEL", "==", "vsock"), ("GROUP", "=", "kvm"), ("MODE", "=", "0660")),
+    (("SUBSYSTEM", "==", "drm"), ("KERNEL", "==", "renderD*"), ("GROUP", "=", "render"), ("MODE", "=", "0660")),
+    (("SUBSYSTEM", "==", "kfd"), ("GROUP", "=", "render"), ("MODE", "=", "0660")),
+    (("SUBSYSTEM", "==", "accel"), ("GROUP", "=", "render"), ("MODE", "=", "0660")),
+}
+CANONICAL_TMPF_RESTRICTED = {
+    ("z", p, "0660", "-", "kvm", "-") for p in REQ_TMPF_PATHS
+}
+ALLOWLIST_TMPF_WORLD = {
+    ("z", "/dev/net/tun", "0666", "-", "-", "-"),
+    ("z", "/dev/fuse", "0666", "-", "-", "-"),
+    ("z", "/dev/vfio/vfio", "0666", "-", "-", "-"),
+}
+
+SYSTEMD_WS = " \t"
+TOK_RE = re.compile(r'[ \t]*([A-Za-z_][A-Za-z0-9_]*(?:\{[^}]+\})?)[ \t]*(==|!=|:=|\+=|-=|=)[ \t]*"((?:[^"\\]|\\.)*)"[ \t]*(?:,|$)')
+OTHER_TOK_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*(?:\{[^}]+\})?)[ \t]*(==|!=|:=|\+=|-=|=)[ \t]*"((?:[^"\\]|\\.)*)"[ \t]*(?:,|$|(?=[ \t]))')
+OCTAL_MODE_RE = re.compile(r"0[0-7]{3}")
+POSIX_NAME_RE = re.compile(r"[a-z_][a-z0-9_-]{0,30}\$?")
+IDENTITY_NAME_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*\$?")
+NON_LF_SEPS = ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
+
+def _split_ascii_ws(s: str):
+    s = s.strip(SYSTEMD_WS)
+    return re.split(r"[ \t]+", s) if s else []
+
+def fail(msg: str) -> None:
+    print(f"E_DEVICE_LOCKDOWN_DRIFT: {msg}", file=sys.stderr)
+    sys.exit(78)
+
+def _stat_optional(p: pathlib.Path, follow_symlinks: bool = True):
+    try:
+        return os.stat(p) if follow_symlinks else os.lstat(p)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        fail(f"cannot stat {p}: {exc}")
+
+def _is_dir_strict(p: pathlib.Path) -> bool:
+    st = _stat_optional(p, follow_symlinks=True)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+def _is_file_strict(p: pathlib.Path) -> bool:
+    st = _stat_optional(p, follow_symlinks=True)
+    return st is not None and stat.S_ISREG(st.st_mode)
+
+def read_bytes_strict(p: pathlib.Path) -> bytes:
+    try:
+        raw = p.read_bytes()
+    except OSError as exc:
+        fail(f"cannot read {p}: {exc}")
+    if b"\r" in raw:
+        fail(f"forbidden CR/CRLF byte in {p}")
+    if b"\x00" in raw:
+        fail(f"forbidden NUL byte in {p}")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        fail(f"forbidden UTF-8 BOM in {p}")
+    return raw
+
+def read_utf8_strict(p: pathlib.Path):
+    raw = read_bytes_strict(p)
+    try:
+        txt = raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        fail(f"invalid UTF-8 in {p}: {exc}")
+    if any(ch in txt for ch in NON_LF_SEPS):
+        fail(f"forbidden non-LF line separator in {p}")
+    return raw, txt
+
+def split_lf_lines(s: str):
+    if not s:
+        return []
+    return s[:-1].split("\n") if s.endswith("\n") else s.split("\n")
+
+def has_glob_meta(s: str) -> bool:
+    return any(ch in GLOB_META for ch in s)
+
+def leading_literal_prefix(pat: str) -> str:
+    out = []
+    for ch in pat:
+        if ch in GLOB_META:
+            break
+        out.append(ch)
+    return "".join(out)
+
+def kernel_alt_provably_disjoint(alt: str, target: str, is_prefix: bool) -> bool:
+    if any(tok in alt for tok in ("\\", "[^", "[!", "[:")):
+        return False
+    if not alt:
+        return False
+    if not has_glob_meta(alt):
+        return (not alt.startswith(target)) if is_prefix else (alt != target)
+    lit = leading_literal_prefix(alt)
+    if not lit:
+        return False
+    if is_prefix:
+        return (not target.startswith(lit)) and (not lit.startswith(target))
+    return not target.startswith(lit)
+
+def rule_provably_disjoint_from_family(toks, sub_f: str, kern_f: str, is_prefix: bool) -> bool:
+    for k, op, v in toks:
+        if op not in ("==", "!="):
+            continue
+        if any(tok in v for tok in ("\\", "[^", "[!", "[:")):
+            continue
+        alts = v.split("|")
+        if any(a == "" for a in alts):
+            continue
+        if k == "ACTION" and op == "==" and v == "remove":
+            return True
+        elif k == "SUBSYSTEM":
+            if op == "==" and all(not has_glob_meta(a) and a != sub_f for a in alts):
+                return True
+            if op == "!=" and any(not has_glob_meta(a) and a == sub_f for a in alts):
+                return True
+        elif k == "KERNEL":
+            if op == "==" and all(kernel_alt_provably_disjoint(a, kern_f, is_prefix) for a in alts):
+                return True
+            if op == "!=":
+                if is_prefix and any(a == f"{kern_f}*" for a in alts):
+                    return True
+                if (not is_prefix) and any(not has_glob_meta(a) and a == kern_f for a in alts):
+                    return True
+    return False
+
+def logical_udev_lines(raw: str):
+    out, buf = [], ""
+    for raw_ln in split_lf_lines(raw):
+        s = raw_ln.strip(SYSTEMD_WS)
+        if not buf:
+            if not s or s.startswith("#"):
+                continue
+            part = raw_ln
+        else:
+            if not s or s.startswith("#"):
+                fail(f"comment or blank line inside udev line continuation: {raw_ln!r}")
+            part = raw_ln.lstrip(SYSTEMD_WS)
+        if part.endswith("\\"):
+            head = part[:-1]
+            if head.endswith("\\") or head.count('"') % 2 != 0 or '\\"' in head or not head.rstrip(SYSTEMD_WS).endswith(","):
+                fail(f"unsafe udev line continuation: {raw_ln!r}")
+            buf += head
+            continue
+        buf += part
+        st = buf.strip(SYSTEMD_WS)
+        buf = ""
+        if st and not st.startswith("#"):
+            out.append(st)
+    if buf:
+        fail("dangling udev line continuation")
+    return out
+
+def parse_udev_tokens(line: str):
+    pos, toks, n = 0, [], len(line)
+    while pos < n:
+        while pos < n and line[pos] in SYSTEMD_WS:
+            pos += 1
+        if pos >= n:
+            break
+        m = TOK_RE.match(line, pos)
+        if not m:
+            fail(f"unparseable udev token at {pos} in {line!r}")
+        toks.append((m.group(1), m.group(2), m.group(3)))
+        pos = m.end()
+    return tuple(toks)
+
+def touches_protected_dev_path(p: str) -> bool:
+    return (
+        p in PROTECTED_DEV_EXACT
+        or p.startswith("/dev/dri/renderD")
+        or p.startswith("/dev/accel/accel")
+        or p.startswith(("/dev/char/", "/dev/block/", "/dev/dri/by-"))
+    )
+
+def udev_verify_text(filename: str, raw: str) -> None:
+    with tempfile.TemporaryDirectory(prefix="omarchy-lockdown-verify-") as vtd:
+        stg = pathlib.Path(vtd) / filename
+        stg.write_bytes(raw.encode("utf-8"))
+        try:
+            uv = subprocess.run(
+                ["udevadm", "verify", "--resolve-names=late", "--no-style", str(stg)],
+                capture_output=True,
+                text=True,
+            )
+        except OSError as exc:
+            fail(f"cannot execute udevadm verify on {filename}: {exc}")
+        if uv.returncode != 0:
+            fail(f"udevadm verify failed on {filename}: {uv.stdout} {uv.stderr}")
+
+def parse_other_udev_tokens(line: str):
+    pos, toks, n = 0, [], len(line)
+    while pos < n:
+        while pos < n and line[pos] in SYSTEMD_WS:
+            pos += 1
+        if pos >= n:
+            break
+        m = OTHER_TOK_RE.match(line, pos)
+        if not m:
+            fail(f"unparseable drop-in udev token at {pos} in {line!r}")
+        toks.append((m.group(1), m.group(2), m.group(3)))
+        pos = m.end()
+    return tuple(toks)
+
+def goto_always_taken_for_family(toks, sub_f: str, kern_f: str, is_prefix: bool) -> bool:
+    matches = [(k, op, v) for k, op, v in toks if op in ("==", "!=")]
+    for k, op, v in matches:
+        if any(tok in v for tok in ("\\", "[^", "[!", "[:")):
+            return False
+        alts = v.split("|")
+        if any(a == "" for a in alts):
+            return False
+        if k == "SUBSYSTEM" and op == "!=" and all(not has_glob_meta(a) and a != sub_f for a in alts):
+            continue
+        if k == "KERNEL" and op == "!=" and all(kernel_alt_provably_disjoint(a, kern_f, is_prefix) for a in alts):
+            continue
+        return False
+    return True
+
+def resolve_effective_dropins(root: pathlib.Path, rel_dirs, suffix: str):
+    chosen = {}
+    for rel in rel_dirs:
+        d = root / rel
+        if not _is_dir_strict(d):
+            continue
+        try:
+            with os.scandir(d) as it:
+                entries = sorted(list(it), key=lambda e: e.name)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            fail(f"cannot scan drop-in directory {d}: {exc}")
+        for ent in entries:
+            name = ent.name
+            if not name.endswith(suffix) or name in chosen:
+                continue
+            chosen[name] = pathlib.Path(ent.path)
+    out = []
+    for name in sorted(chosen):
+        p = chosen[name]
+        lst = _stat_optional(p, follow_symlinks=False)
+        if lst is None:
+            continue
+        if stat.S_ISLNK(lst.st_mode):
+            try:
+                tgt = os.readlink(p)
+            except OSError as exc:
+                fail(f"cannot readlink {p}: {exc}")
+            if tgt == "/dev/null":
+                continue
+            st = _stat_optional(p, follow_symlinks=True)
+            if st is None or not stat.S_ISREG(st.st_mode):
+                fail(f"broken drop-in symlink {p} -> {tgt}")
+            out.append((name, p))
+        elif stat.S_ISREG(lst.st_mode):
+            out.append((name, p))
+    return out
+
+def validate_udev_50(raw: str, run_udevadm: bool = True) -> None:
+    parsed = [parse_udev_tokens(ln) for ln in logical_udev_lines(raw)]
+    if not parsed:
+        fail("empty 50-udev-default.rules")
+    seen_canon = {}
+    for toks in parsed:
+        for k, op, v in toks:
+            if op in ("==", "!="):
+                base_k = k.split("{", 1)[0]
+                if base_k not in ALLOWED_MATCH_KEY_BASES:
+                    fail(f"unallowlisted udev match key ({k!r}, {op!r}) in {toks!r}")
+        assigns = [(k, op, v) for k, op, v in toks if op not in ("==", "!=")]
+        for k, op, v in assigns:
+            if (k, op) not in ALLOWED_ASSIGN_KEY_OPS:
+                fail(f"unallowlisted udev assignment ({k!r}, {op!r}) in {toks!r}")
+        if toks in CANONICAL_50_RESTRICTED:
+            seen_canon[toks] = seen_canon.get(toks, 0) + 1
+            continue
+        if any(k == "RUN" for k, _, _ in assigns):
+            if toks not in ALLOWLIST_50_RUN:
+                fail(f"unallowlisted RUN rule: {toks!r}")
+            continue
+        if any(k == "GOTO" for k, _, _ in assigns):
+            if toks not in ALLOWLIST_50_GOTO:
+                fail(f"unallowlisted GOTO rule: {toks!r}")
+            continue
+        if any(k == "LABEL" for k, _, _ in assigns):
+            if toks not in ALLOWLIST_50_LABEL:
+                fail(f"unallowlisted LABEL rule: {toks!r}")
+            continue
+        if any(k.startswith("ENV{") for k, _, _ in assigns):
+            if toks not in ALLOWLIST_50_ENV:
+                fail(f"unallowlisted ENV assignment rule: {toks!r}")
+            continue
+        if any(k == "IMPORT{builtin}" for k, _, _ in assigns):
+            if toks not in ALLOWLIST_50_IMPORT:
+                fail(f"unallowlisted IMPORT{{builtin}} rule: {toks!r}")
+            continue
+        if any(k == "OPTIONS" and "static_node" in v for k, _, v in assigns):
+            if toks not in ALLOWLIST_50_STATIC_RULES:
+                fail(f"unallowlisted static_node rule: {toks!r}")
+        for k, op, v in assigns:
+            if k == "OPTIONS" and "static_node" not in v:
+                if not re.fullmatch(r"link_priority=-?[0-9]+", v):
+                    fail(f"unallowlisted OPTIONS value {v!r} in {toks!r}")
+            if k == "SYMLINK":
+                if any(ch in v for ch in ("$", "%")) and toks not in ALLOWLIST_50_SYMLINK_SUB:
+                    fail(f"unallowlisted SYMLINK substitution {v!r} in {toks!r}")
+                for sym in _split_ascii_ws(v):
+                    if not sym or sym.startswith("/") or "//" in sym or ".." in sym.split("/"):
+                        fail(f"invalid SYMLINK target {sym!r} in {toks!r}")
+                    sn = posixpath.normpath("/dev/" + sym)
+                    if touches_protected_dev_path(sn):
+                        fail(f"protected SYMLINK target {sym!r} in {toks!r}")
+        if assigns:
+            for sub_f, kern_f, is_prefix in PROTECTED_FAMILIES:
+                if not rule_provably_disjoint_from_family(toks, sub_f, kern_f, is_prefix):
+                    fail(
+                        f"non-canonical udev rule not provably disjoint from protected family "
+                        f"({sub_f}/{kern_f}{'*' if is_prefix else ''}): {toks!r}"
+                    )
+        for k, op, mv in assigns:
+            if k == "MODE":
+                if not OCTAL_MODE_RE.fullmatch(mv):
+                    fail(f"invalid or special-bit MODE={mv!r}")
+                mval = int(mv, 8)
+                if mval & 0o007 != 0 and toks not in ALLOWLIST_50_WORLD:
+                    fail(f"unallowlisted world-accessible udev rule: {toks!r}")
+    if parsed[-1] != (("LABEL", "=", "default_end"),):
+        fail(f"50-udev-default.rules must end with LABEL=\"default_end\": {parsed[-1]!r}")
+    if set(seen_canon) != CANONICAL_50_RESTRICTED or any(c != 1 for c in seen_canon.values()):
+        fail(f"missing or duplicate canonical 50- rules: {seen_canon!r}")
+    if run_udevadm:
+        udev_verify_text("50-udev-default.rules", raw)
+
+def validate_udev_90(raw: str, run_udevadm: bool = True) -> None:
+    parsed = [parse_udev_tokens(ln) for ln in logical_udev_lines(raw)]
+    if len(parsed) != len(CANONICAL_90_RESTRICTED) or set(parsed) != CANONICAL_90_RESTRICTED:
+        fail(f"non-canonical 90- rules: {parsed!r}")
+    if run_udevadm:
+        udev_verify_text("90-omarchy-server-devices.rules", raw)
+
+def validate_tmpfiles(raw: str) -> None:
+    seen_canon = {}
+    for raw_ln in split_lf_lines(raw):
+        s = raw_ln.strip(SYSTEMD_WS)
+        if not s or s.startswith("#"):
+            continue
+        if any(ch in s for ch in ('"', "'", "\\", "%")):
+            fail(f"forbidden quoting/escape/specifier in tmpfiles entry: {s!r}")
+        toks = tuple(_split_ascii_ws(s))
+        if len(toks) != 6:
+            fail(f"tmpfiles entry must have exactly 6 tokens: {s!r}")
+        tp, path, mode, uid, gid, age = toks
+        base_tp, mods = tp[0], tp[1:]
+        if not base_tp.isalpha() or not (set(mods) <= set("+-!=~^")):
+            fail(f"invalid tmpfiles type {tp!r} in {s!r}")
+        if tp != "z":
+            fail(f"forbidden tmpfiles type {tp!r} (only exact 'z' permitted): {s!r}")
+        if any(ch in path for ch in "*?[]{}~"):
+            fail(f"forbidden glob metacharacter in glob-free tmpfiles path {path!r}: {s!r}")
+        if not path.startswith("/dev/") or path.startswith("//") or "//" in path or posixpath.normpath(path) != path:
+            fail(f"unnormalized or non-/dev/ tmpfiles path {path!r} in {s!r}")
+        if uid != "-":
+            fail(f"non-'-' tmpfiles uid {uid!r} in {s!r}")
+        if gid != "-" and not POSIX_NAME_RE.fullmatch(gid):
+            fail(f"invalid tmpfiles gid {gid!r} in {s!r}")
+        if age != "-":
+            fail(f"non-'-' tmpfiles age {age!r} in {s!r}")
+        if toks in CANONICAL_TMPF_RESTRICTED:
+            seen_canon[toks] = seen_canon.get(toks, 0) + 1
+            continue
+        if touches_protected_dev_path(path) or path in PROTECTED_TMPF_ANCESTORS:
+            fail(f"non-canonical restricted tmpfiles entry: {s!r}")
+        if mode != "-":
+            if not OCTAL_MODE_RE.fullmatch(mode):
+                fail(f"invalid or special-bit tmpfiles mode {mode!r} in {s!r}")
+            mval = int(mode, 8)
+            if mval & 0o007 != 0 and toks not in ALLOWLIST_TMPF_WORLD:
+                fail(f"unallowlisted world-accessible tmpfiles entry: {s!r}")
+    if set(seen_canon) != CANONICAL_TMPF_RESTRICTED or any(c != 1 for c in seen_canon.values()):
+        fail(f"missing or duplicate canonical tmpfiles entries: {seen_canon!r}")
+
+def _symlink_sub_could_touch_protected(sym: str) -> bool:
+    out = []
+    for ch in sym:
+        if ch in "$%":
+            break
+        out.append(ch)
+    lp = "".join(out)
+    if not lp:
+        return True
+    return any(p.startswith(lp) or lp.startswith(p) for p in PROTECTED_SYMLINK_RELS)
+
+def validate_other_hwdb(root: pathlib.Path) -> None:
+    for name, p in resolve_effective_dropins(root, ("etc/udev/hwdb.d", "run/udev/hwdb.d", "usr/local/lib/udev/hwdb.d"), ".hwdb"):
+        _, txt = read_utf8_strict(p)
+        for raw_ln in split_lf_lines(txt):
+            s = raw_ln.strip(SYSTEMD_WS)
+            if not s or s.startswith("#"):
+                continue
+            if raw_ln[0] in SYSTEMD_WS and "=" in s:
+                key = s.split("=", 1)[0].strip(SYSTEMD_WS)
+                if key in UACCESS_CHAIN_ENV:
+                    fail(f"unallowlisted uaccess-chain hwdb property {s!r} in {p}")
+
+def validate_other_udev_rules(root: pathlib.Path) -> None:
+    for name, p in resolve_effective_dropins(root, ("etc/udev/rules.d", "run/udev/rules.d", "usr/local/lib/udev/rules.d", "usr/lib/udev/rules.d"), ".rules"):
+        if (name == "50-udev-default.rules" and p in (root / "etc/udev/rules.d/50-udev-default.rules", root / "usr/lib/udev/rules.d/50-udev-default.rules")) or (
+            name == "90-omarchy-server-devices.rules" and p == root / "etc/udev/rules.d/90-omarchy-server-devices.rules"
+        ):
+            continue
+        _, txt = read_utf8_strict(p)
+        parsed = [(ln, parse_other_udev_tokens(ln)) for ln in logical_udev_lines(txt)]
+        future_labels = [set() for _ in range(len(parsed) + 1)]
+        for i in range(len(parsed) - 1, -1, -1):
+            future_labels[i] = set(future_labels[i + 1])
+            for k, op, v in parsed[i][1]:
+                if op not in ("==", "!=") and k == "LABEL":
+                    future_labels[i].add(v)
+        skip = {f: None for f in PROTECTED_FAMILIES}
+        poss = {f: set() for f in PROTECTED_FAMILIES}
+        for idx, (ln, toks) in enumerate(parsed):
+            assigns = [(k, op, v) for k, op, v in toks if op not in ("==", "!=")]
+            for k, op, v in assigns:
+                if k == "LABEL":
+                    for f in PROTECTED_FAMILIES:
+                        if skip[f] == v or v in poss[f]:
+                            skip[f] = None
+            if (name, toks) not in ALLOWLIST_OTHER_UDEV_RULES:
+                for k, op, v in assigns:
+                    if k == "OPTIONS" and "static_node=" in v:
+                        for part in _split_ascii_ws(v):
+                            if part.startswith("static_node="):
+                                node = part.split("=", 1)[1]
+                                if not node or node.startswith("/") or "//" in node or ".." in node.split("/"):
+                                    fail(f"unsafe static_node={node!r} in {p}: {ln!r}")
+                                sn = posixpath.normpath("/dev/" + node)
+                                if touches_protected_dev_path(sn):
+                                    fail(f"protected static_node={node!r} in {p}: {ln!r}")
+                    if k == "SYMLINK":
+                        for sym in _split_ascii_ws(v):
+                            if not sym or sym.startswith("/") or "//" in sym or ".." in sym.split("/"):
+                                fail(f"invalid SYMLINK target {sym!r} in {p}: {ln!r}")
+                            sn = posixpath.normpath("/dev/" + sym)
+                            if touches_protected_dev_path(sn):
+                                fail(f"protected SYMLINK target {sym!r} in {p}: {ln!r}")
+                            if any(ch in sym for ch in ("$", "%")) and _symlink_sub_could_touch_protected(sym):
+                                fail(f"protected SYMLINK substitution {sym!r} in {p}: {ln!r}")
+                has_prog_match = any(k.split("{", 1)[0] in ("PROGRAM", "IMPORT") for k, op, _ in toks if op in ("==", "!="))
+                has_priv = has_prog_match or any(
+                    k in ("MODE", "OWNER", "GROUP", "SECLABEL")
+                    or k.startswith(("PROGRAM", "RUN", "IMPORT"))
+                    or (k == "TAG" and ("uaccess" in v or "xaccess" in v or "$" in v or "%" in v))
+                    or ("uaccess" in v and k not in ("GOTO", "LABEL"))
+                    or (k == "OPTIONS" and "static_node" in v)
+                    or (k.startswith("ENV{") and k.endswith("}") and k[4:-1] in UACCESS_CHAIN_ENV)
+                    for k, op, v in assigns
+                )
+                if has_priv:
+                    for f in PROTECTED_FAMILIES:
+                        if skip[f] is None and not rule_provably_disjoint_from_family(toks, *f):
+                            fail(f"unallowlisted third-party udev rule affecting protected family {f!r} in {p}: {ln!r}")
+            for k, op, v in assigns:
+                if k == "GOTO" and v in future_labels[idx + 1]:
+                    for f in PROTECTED_FAMILIES:
+                        if skip[f] is None:
+                            if goto_always_taken_for_family(toks, *f):
+                                skip[f] = v
+                            elif not rule_provably_disjoint_from_family(toks, *f):
+                                poss[f].add(v)
+    validate_other_hwdb(root)
+
+def _glob_literal_prefix(pat: str) -> str:
+    out = []
+    for ch in pat:
+        if ch in TMPF_GLOB_META:
+            break
+        out.append(ch)
+    return "".join(out)
+
+def _glob_touches_protected_dev(unq: str) -> bool:
+    lit = _glob_literal_prefix(unq)
+    return lit == "" or "/dev".startswith(lit) or lit.startswith("/dev/")
+
+def _rewrite_tmpfiles_legacy(p: str) -> str:
+    if p.startswith("/var/run/"):
+        return "/run/" + p[len("/var/run/"):]
+    return p
+
+def _normalize_preserve_dotdot(vpath: str) -> str:
+    if not vpath.startswith("/"):
+        return vpath
+    parts = [c for c in vpath.split("/") if c and c != "."]
+    if len(parts) >= 3 and parts[0] == "var" and parts[1] == "run":
+        parts = ["run"] + parts[2:]
+    return "/" + "/".join(parts)
+
+def _unescape_literal_percent(pat: str):
+    out = []
+    i = 0
+    n = len(pat)
+    while i < n:
+        if pat[i] == "%":
+            if i + 1 < n and pat[i + 1] == "%":
+                out.append("%")
+                i += 2
+            else:
+                return None
+        else:
+            out.append(pat[i])
+            i += 1
+    return "".join(out)
+
+PROTECTED_CONFIG_PREFIXES = (
+    "/etc/udev",
+    "/run/udev",
+    "/usr/local/lib/udev",
+    "/usr/lib/udev",
+    "/var/run/udev",
+    "/etc/tmpfiles.d",
+    "/run/tmpfiles.d",
+    "/usr/local/lib/tmpfiles.d",
+    "/usr/lib/tmpfiles.d",
+    "/var/run/tmpfiles.d",
+    "/etc/modprobe.d",
+    "/run/modprobe.d",
+    "/usr/local/lib/modprobe.d",
+    "/usr/lib/modprobe.d",
+    "/var/run/modprobe.d",
+    "/etc/systemd/system",
+    "/run/systemd/system",
+    "/usr/local/lib/systemd/system",
+    "/usr/lib/systemd/system",
+    "/var/run/systemd/system",
+    "/etc/systemd/system.control",
+    "/run/systemd/system.control",
+    "/var/run/systemd/system.control",
+    "/etc/systemd/system.attached",
+    "/run/systemd/system.attached",
+    "/var/run/systemd/system.attached",
+    "/run/systemd/transient",
+    "/var/run/systemd/transient",
+    "/run/systemd/generator",
+    "/var/run/systemd/generator",
+    "/run/systemd/generator.early",
+    "/var/run/systemd/generator.early",
+    "/run/systemd/generator.late",
+    "/var/run/systemd/generator.late",
+    "/etc/systemd/system-generators",
+    "/run/systemd/system-generators",
+    "/usr/local/lib/systemd/system-generators",
+    "/usr/lib/systemd/system-generators",
+    "/var/run/systemd/system-generators",
+    "/etc/systemd/system-environment-generators",
+    "/run/systemd/system-environment-generators",
+    "/usr/local/lib/systemd/system-environment-generators",
+    "/usr/lib/systemd/system-environment-generators",
+    "/var/run/systemd/system-environment-generators",
+    "/etc/systemd/system-preset",
+    "/run/systemd/system-preset",
+    "/usr/local/lib/systemd/system-preset",
+    "/usr/lib/systemd/system-preset",
+    "/var/run/systemd/system-preset",
+    "/etc/systemd/do-not-udevadm-trigger-on-update",
+    "/usr/lib/omarchy/server",
+    "/etc/initcpio",
+    "/usr/lib/initcpio",
+    "/etc/mkinitcpio.conf",
+    "/etc/mkinitcpio.conf.d",
+    "/etc/mkinitcpio.d",
+    "/etc/pacman.d/hooks",
+    "/usr/share/libalpm/hooks",
+    "/etc/credstore",
+    "/run/credstore",
+    "/var/run/credstore",
+    "/usr/local/lib/credstore",
+    "/usr/lib/credstore",
+    "/etc/credstore.encrypted",
+    "/run/credstore.encrypted",
+    "/var/run/credstore.encrypted",
+    "/usr/local/lib/credstore.encrypted",
+    "/usr/lib/credstore.encrypted",
+    "/etc/sysctl.d",
+    "/run/sysctl.d",
+    "/var/run/sysctl.d",
+    "/usr/local/lib/sysctl.d",
+    "/usr/lib/sysctl.d",
+    "/etc/sysctl.conf",
+    "/etc/binfmt.d",
+    "/run/binfmt.d",
+    "/var/run/binfmt.d",
+    "/usr/local/lib/binfmt.d",
+    "/usr/lib/binfmt.d",
+    "/etc/sysusers.d",
+    "/run/sysusers.d",
+    "/var/run/sysusers.d",
+    "/usr/local/lib/sysusers.d",
+    "/usr/lib/sysusers.d",
+    "/etc/userdb",
+    "/run/userdb",
+    "/var/run/userdb",
+    "/usr/local/lib/userdb",
+    "/usr/lib/userdb",
+    "/sys/kernel/uevent_helper",
+    "/proc/sys/kernel/core_pattern",
+    "/proc/sys/kernel/modprobe",
+    "/proc/sys/kernel/hotplug",
+    "/proc/sys/kernel/poweroff_cmd",
+    "/proc/sys/fs/binfmt_misc",
+    "/etc/group",
+    "/etc/gshadow",
+    "/etc/passwd",
+    "/etc/shadow",
+    "/etc/subuid",
+    "/etc/subgid",
+    "/etc/nsswitch.conf",
+    "/etc/login.defs",
+)
+ALLOWLIST_STOCK_TMPF_CONFIG_LINES = frozenset({
+    ("usr/lib/tmpfiles.d/arch.conf", ("C", "/etc/group"), None),
+    ("usr/lib/tmpfiles.d/arch.conf", ("C", "/etc/gshadow"), None),
+    ("usr/lib/tmpfiles.d/arch.conf", ("C", "/etc/passwd"), None),
+    ("usr/lib/tmpfiles.d/arch.conf", ("C", "/etc/shadow"), None),
+    ("usr/lib/tmpfiles.d/arch.conf", ("C", "/etc/subuid"), None),
+    ("usr/lib/tmpfiles.d/arch.conf", ("C", "/etc/subgid"), None),
+    ("usr/lib/tmpfiles.d/arch.conf", ("C", "/etc/nsswitch.conf"), None),
+    ("usr/lib/tmpfiles.d/etc.conf", ("C!", "/etc/nsswitch.conf", "-", "-", "-", "-"), None),
+    ("usr/lib/tmpfiles.d/credstore.conf", ("d", "/etc/credstore", "0700", "root", "root"), None),
+    ("usr/lib/tmpfiles.d/credstore.conf", ("d", "/etc/credstore.encrypted", "0700", "root", "root"), None),
+    ("usr/lib/tmpfiles.d/credstore.conf", ("z", "/run/credstore", "0700", "root", "root"), None),
+    ("usr/lib/tmpfiles.d/credstore.conf", ("z", "/run/credstore.encrypted", "0700", "root", "root"), None),
+})
+CREDSTORE_DIRS = (
+    "etc/credstore",
+    "run/credstore",
+    "usr/local/lib/credstore",
+    "usr/lib/credstore",
+    "etc/credstore.encrypted",
+    "run/credstore.encrypted",
+    "usr/local/lib/credstore.encrypted",
+    "usr/lib/credstore.encrypted",
+)
+FORBIDDEN_CREDENTIAL_PREFIXES = (
+    "tmpfiles.",
+    "udev.rules.",
+    "udev.conf.",
+    "sysctl.",
+    "sysusers.",
+    "userdb.",
+    "passwd.",
+    "home.",
+)
+PROTECTED_CONFIG_PREFIX_PARTS = tuple(tuple(c for c in p.split("/") if c) for p in PROTECTED_CONFIG_PREFIXES)
+PROTECTED_CONFIG_TOP_DIRS = frozenset({"/etc", "/run", "/usr", "/usr/lib", "/usr/local/lib", "/sys"})
+
+def touches_protected_config_path(p: str) -> bool:
+    if not p or not p.startswith("/"):
+        return False
+    for pref in PROTECTED_CONFIG_PREFIXES:
+        if p == pref or p.startswith(pref + "/"):
+            return True
+    return False
+
+def _is_sys_uevent_path(p: str) -> bool:
+    return p.startswith("/sys/") and posixpath.basename(p) == "uevent"
+
+@functools.lru_cache(maxsize=4096)
+def _comp_may_match(comp: str, target: str) -> bool:
+    if not any(ch in comp for ch in TMPF_GLOB_META):
+        return comp == target
+    if "\\" in comp or "[^" in comp or "[!" in comp or "[:" in comp or "[." in comp or "[=" in comp:
+        return True
+    pat = re.sub(r"%.|%", "*", comp)
+    return fnmatch.fnmatchcase(target, pat)
+
+def _parts_overlap_protected_config_or_uevent(parts) -> bool:
+    if not parts:
+        return False
+    if len(parts) >= 2 and _comp_may_match(parts[0], "sys") and _comp_may_match(parts[-1], "uevent"):
+        return True
+    if _comp_may_match(parts[0], "dev"):
+        return True
+    plen_in = len(parts)
+    for pref_parts in PROTECTED_CONFIG_PREFIX_PARTS:
+        m = len(pref_parts)
+        if plen_in >= m:
+            matched = True
+            for k in range(m):
+                if not _comp_may_match(parts[k], pref_parts[k]):
+                    matched = False
+                    break
+            if matched:
+                return True
+    return False
+
+def _parse_tmpfiles_line(line: str):
+    n = len(line)
+    i = 0
+    raw_toks = []
+    unq_toks = []
+    for _ in range(6):
+        while i < n and line[i] in SYSTEMD_WS:
+            i += 1
+        if i >= n:
+            break
+        start = i
+        buf = []
+        in_q = None
+        while i < n:
+            ch = line[i]
+            if in_q:
+                if ch == "\\":
+                    if i + 1 >= n:
+                        return None, None, None
+                    buf.append(ch)
+                    buf.append(line[i + 1])
+                    i += 2
+                    continue
+                if ch == in_q:
+                    in_q = None
+                    i += 1
+                    continue
+                buf.append(ch)
+                i += 1
+            else:
+                if ch in SYSTEMD_WS:
+                    break
+                if ch in ("'", '"'):
+                    in_q = ch
+                    i += 1
+                    continue
+                if ch == "\\":
+                    if i + 1 >= n:
+                        return None, None, None
+                    buf.append(ch)
+                    buf.append(line[i + 1])
+                    i += 2
+                    continue
+                buf.append(ch)
+                i += 1
+        if in_q is not None:
+            return None, None, None
+        raw_toks.append(line[start:i])
+        unq_toks.append("".join(buf))
+    while i < n and line[i] in SYSTEMD_WS:
+        i += 1
+    rem = line[i:].strip(SYSTEMD_WS) if i < n else ""
+    arg7 = None if (not rem or rem == "-") else rem
+    return raw_toks, unq_toks, arg7
+
+def _expand_c_endpoint(root: pathlib.Path, vpath: str, planned_links=None):
+    base = posixpath.basename(vpath)
+    if base in ("", ".", ".."):
+        cands = {posixpath.normpath(vpath)} | _resolve_all_under_root(root, vpath, planned_links)
+    else:
+        par = posixpath.dirname(vpath)
+        pars = {posixpath.normpath(par)} | _resolve_all_under_root(root, par, planned_links)
+        if "/var/run" in pars:
+            pars.add("/run")
+        cands = {posixpath.normpath(posixpath.join(x, base)) for x in pars}
+    return sorted(cands)
+
+_LSTAT_CACHE = None
+
+
+def _cached_lstat_link(root_str: str, nxt: list[str], vpath: str):
+    key = (root_str, tuple(nxt))
+    if _LSTAT_CACHE is not None and key in _LSTAT_CACHE:
+        return _LSTAT_CACHE[key]
+    real_p = (root_str.rstrip("/") or "") + "/" + "/".join(nxt) if nxt else (root_str or "/")
+    try:
+        st = os.lstat(real_p)
+        exists = True
+    except (FileNotFoundError, NotADirectoryError):
+        st = None
+        exists = False
+    except OSError as exc:
+        fail(f"cannot lstat tmpfiles path component {real_p} while resolving {vpath!r}: {exc}")
+    disk_tgt = None
+    is_dir = False
+    is_link = False
+    if exists:
+        is_link = stat.S_ISLNK(st.st_mode)
+        if is_link:
+            try:
+                disk_tgt = os.readlink(real_p)
+            except OSError as exc:
+                fail(f"cannot readlink {real_p} while resolving {vpath!r}: {exc}")
+        else:
+            is_dir = stat.S_ISDIR(st.st_mode)
+    res = (exists, is_link, is_dir, disk_tgt)
+    if _LSTAT_CACHE is not None:
+        _LSTAT_CACHE[key] = res
+    return res
+
+
+def _resolve_all_under_root(root: pathlib.Path, vpath: str, planned_links=None, limit: int = 64):
+    root_str = str(root)
+    init_parts = [c for c in vpath.split("/") if c and c != "."]
+    work = [([], init_parts, 0)]
+    results = set()
+    steps = 0
+    while work:
+        steps += 1
+        if steps > limit * 64 or len(work) > limit or len(results) > limit:
+            fail(f"excessive symlink expansion while resolving tmpfiles path {vpath!r} under {root}")
+        cur, parts, hops = work.pop()
+        if not parts:
+            results.add("/" + "/".join(cur))
+            continue
+        comp = parts[0]
+        rest = parts[1:]
+        if comp == "..":
+            work.append((cur[:-1] if cur else [], rest, hops))
+            continue
+        nxt = cur + [comp]
+        v_nxt = "/" + "/".join(nxt)
+        exists, is_link, is_dir, disk_tgt = _cached_lstat_link(root_str, nxt, vpath)
+        plan_tgts = list(planned_links.get(v_nxt, ())) if planned_links else []
+        if rest and v_nxt == "/var/run" and "/run" not in plan_tgts and "../run" not in plan_tgts:
+            plan_tgts.append("/run")
+        if not is_link and not plan_tgts:
+            if not exists and not planned_links:
+                fin = list(nxt)
+                for r in rest:
+                    if r == "..":
+                        if fin:
+                            fin.pop()
+                    elif r and r != ".":
+                        fin.append(r)
+                results.add("/" + "/".join(fin))
+            else:
+                work.append((nxt, rest, hops))
+            continue
+        tgts = []
+        if disk_tgt is not None:
+            tgts.append(disk_tgt)
+        for pt in plan_tgts:
+            if pt not in tgts:
+                tgts.append(pt)
+        if exists and not is_link and is_dir:
+            work.append((nxt, rest, hops))
+        elif (not exists) and planned_links:
+            has_desc = any(k.startswith(v_nxt + "/") for k in planned_links)
+            if has_desc:
+                work.append((nxt, rest, hops))
+        for tgt in tgts:
+            nhops = hops + 1
+            if nhops > 40:
+                fail(f"symlink loop while resolving tmpfiles path {vpath!r} under {root}")
+            tparts = [c for c in tgt.split("/") if c and c != "."]
+            ncur = [] if tgt.startswith("/") else list(cur)
+            work.append((ncur, tparts + list(rest), nhops))
+    return results
+
+def _resolve_under_root(root: pathlib.Path, vpath: str) -> str:
+    res = sorted(_resolve_all_under_root(root, vpath))
+    return res[0] if res else vpath
+
+def _is_proc_root_path(p: str) -> bool:
+    return bool(re.match(r"^/proc(?:/(?:(?:[^/]+/task/)?[^/]+/)?(?:root|cwd|fd|fdinfo|map_files)(?:/|$)|/?$)", p))
+
+SAFE_TMPF_SPECS = frozenset("mbHva%")
+
+def _has_unsafe_specifier(pat: str) -> bool:
+    i = 0
+    n = len(pat)
+    while i < n:
+        if pat[i] == "%":
+            if i + 1 >= n or pat[i + 1] not in SAFE_TMPF_SPECS:
+                return True
+            i += 2
+        else:
+            i += 1
+    return False
+
+def _expand_braces(pat: str, limit: int = 64):
+    if ("{" in pat or "}" in pat) and "\\" in pat:
+        return None
+    if "}" in pat and "{" not in pat:
+        return None
+    if "{" not in pat:
+        return [pat]
+    work = [pat]
+    done = []
+    steps = 0
+    max_steps = limit * 2
+    while work:
+        steps += 1
+        if steps > max_steps:
+            return None
+        s = work.pop()
+        open_idx = s.find("{")
+        if open_idx == -1:
+            if "}" in s:
+                return None
+            done.append(s)
+            if len(done) + len(work) > limit:
+                return None
+            continue
+        if "}" in s[:open_idx]:
+            return None
+        depth = 1
+        j = open_idx + 1
+        n = len(s)
+        alts = []
+        seg_start = j
+        while j < n and depth > 0:
+            c = s[j]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    alts.append(s[seg_start:j])
+                    break
+            elif c == "," and depth == 1:
+                alts.append(s[seg_start:j])
+                seg_start = j + 1
+            j += 1
+        if depth != 0 or len(alts) < 2:
+            return None
+        if len(done) + len(work) + len(alts) > limit:
+            return None
+        prefix = s[:open_idx]
+        suffix = s[j + 1:]
+        for a in reversed(alts):
+            work.append(prefix + a + suffix)
+    return done
+
+def _glob_hits_protected_via_symlinks(root: pathlib.Path, cand_raw: str, base_tp: str, p: pathlib.Path, s: str, planned_links=None) -> bool:
+    if "~" in cand_raw:
+        return True
+    branches = _expand_braces(cand_raw)
+    if branches is None:
+        return True
+    pl_keys = tuple(planned_links.keys()) if planned_links else ()
+    for br in branches:
+        if _is_proc_root_path(br) or (br.startswith("/proc/") and any(tok in br for tok in ("/root", "/cwd", "/fd", "/task"))):
+            return True
+        if _has_unsafe_specifier(br):
+            return True
+        if not br.startswith("/"):
+            return True
+        br_norm = "/" + br.lstrip("/")
+        comps = [c for c in br_norm.split("/") if c and c != "."]
+        if len(comps) >= 3 and comps[0] == "var" and comps[1] == "run":
+            comps = ["run"] + comps[2:]
+        br_norm = "/" + "/".join(comps)
+        if br_norm.startswith("/proc/") or _is_proc_root_path(br_norm):
+            return True
+        lit = _glob_literal_prefix(br_norm)
+        if lit == "" or "/dev".startswith(lit) or lit.startswith("/dev/") or "/proc/self/root".startswith(lit) or _is_proc_root_path(lit):
+            return True
+        if touches_protected_config_path(br_norm) or _is_sys_uevent_path(br_norm) or _parts_overlap_protected_config_or_uevent(comps):
+            return True
+        if base_tp in ("r", "R", "D", "Z", "A", "H", "T") and br_norm in PROTECTED_CONFIG_TOP_DIRS:
+            return True
+        if not comps or ".." in comps:
+            return True
+        dirs = ["/"]
+        for idx, comp in enumerate(comps):
+            has_meta = any(ch in comp for ch in TMPF_GLOB_META)
+            glibc_ext = ("\\" in comp or "[^" in comp or "[!" in comp or "[:" in comp or "[." in comp or "[=" in comp)
+            pat = re.sub(r"%.|%", "*", comp)
+            next_dirs = []
+            seen_next = set()
+            for d in dirs:
+                if not has_meta:
+                    cand_v = posixpath.join(d, comp)
+                    for res in _resolve_all_under_root(root, cand_v, planned_links):
+                        if res in ("/", "/dev") or res.startswith("/dev/") or _is_proc_root_path(res) or touches_protected_config_path(res) or _is_sys_uevent_path(res):
+                            return True
+                        if idx == len(comps) - 1 and base_tp in ("r", "R", "D", "Z", "A", "H", "T") and res in PROTECTED_CONFIG_TOP_DIRS:
+                            return True
+                        if idx + 1 < len(comps):
+                            res_parts = [c for c in res.split("/") if c] + comps[idx + 1:]
+                            if _parts_overlap_protected_config_or_uevent(res_parts):
+                                return True
+                        real_p = root.joinpath(*[c for c in res.split("/") if c])
+                        has_pl_child = any(k == res or k.startswith(res + "/") for k in pl_keys)
+                        if (_is_dir_strict(real_p) or has_pl_child) and res not in seen_next:
+                            seen_next.add(res)
+                            next_dirs.append(res)
+                else:
+                    sub = root if d == "/" else root.joinpath(*[c for c in d.split("/") if c])
+                    try:
+                        with os.scandir(sub) as it:
+                            names = {e.name for e in it}
+                    except (FileNotFoundError, NotADirectoryError):
+                        names = set()
+                    except OSError as exc:
+                        fail(f"cannot inspect tmpfiles glob directory {sub} for {p}: {exc}")
+                    prefix = "/" if d == "/" else (d + "/")
+                    for lk in pl_keys:
+                        if lk.startswith(prefix):
+                            rem = lk[len(prefix):]
+                            bn = rem.split("/", 1)[0]
+                            if bn:
+                                names.add(bn)
+                    for ename in sorted(names):
+                        if not glibc_ext and not fnmatch.fnmatchcase(ename, pat):
+                            continue
+                        cand_v = posixpath.join(d, ename)
+                        for res in _resolve_all_under_root(root, cand_v, planned_links):
+                            if res in ("/", "/dev") or res.startswith("/dev/") or _is_proc_root_path(res) or touches_protected_config_path(res) or _is_sys_uevent_path(res):
+                                return True
+                            if idx == len(comps) - 1 and base_tp in ("r", "R", "D", "Z", "A", "H", "T") and res in PROTECTED_CONFIG_TOP_DIRS:
+                                return True
+                            if idx + 1 < len(comps):
+                                res_parts = [c for c in res.split("/") if c] + comps[idx + 1:]
+                                if _parts_overlap_protected_config_or_uevent(res_parts):
+                                    return True
+                            real_p = root.joinpath(*[c for c in res.split("/") if c])
+                            has_pl_child = any(k == res or k.startswith(res + "/") for k in pl_keys)
+                            if (_is_dir_strict(real_p) or has_pl_child) and res not in seen_next:
+                                seen_next.add(res)
+                                next_dirs.append(res)
+            dirs = next_dirs
+            if not dirs:
+                break
+    return False
+
+def _collect_c_source_links(root: pathlib.Path, dst_raw: str, src_raw: str, p: pathlib.Path, s: str, planned_links=None, seen_roots=None):
+    if not src_raw.startswith("/") or not dst_raw.startswith("/"):
+        return []
+    c_glob = "*?[]"
+    src_par_raw = posixpath.dirname(src_raw)
+    src_base = posixpath.basename(src_raw)
+    dst_base = posixpath.basename(dst_raw)
+    dst_cands = _expand_c_endpoint(root, dst_raw, planned_links)
+    base_entries = []
+    has_src_glob = any(ch in src_raw for ch in c_glob)
+    if has_src_glob:
+        if any(ch in src_par_raw for ch in c_glob):
+            fail(f"glob metacharacter in C source parent directory in {p}: {s!r}")
+        src_par_set = {posixpath.normpath(src_par_raw)} | _resolve_all_under_root(root, src_par_raw, planned_links)
+        if "/var/run" in src_par_set:
+            src_par_set.add("/run")
+        dst_has_glob_base = any(ch in dst_base for ch in c_glob)
+        for sp in sorted(src_par_set):
+            sdir_disk = root if sp == "/" else root.joinpath(*[c for c in sp.split("/") if c])
+            for dc in dst_cands:
+                d_target_parent = posixpath.dirname(dc) if dst_has_glob_base else dc
+                skey = ("glob", str(sdir_disk), d_target_parent, src_base)
+                if seen_roots is not None:
+                    if skey in seen_roots:
+                        continue
+                    seen_roots.add(skey)
+                try:
+                    with os.scandir(sdir_disk) as it:
+                        matched = sorted(it, key=lambda e: e.name)
+                except (FileNotFoundError, NotADirectoryError):
+                    matched = []
+                except OSError as exc:
+                    fail(f"cannot inspect C source directory {sdir_disk} in {p}: {exc}")
+                for ent in matched:
+                    if fnmatch.fnmatchcase(ent.name, src_base):
+                        base_entries.append((pathlib.Path(ent.path), posixpath.join(d_target_parent, ent.name)))
+    else:
+        src_cands = _expand_c_endpoint(root, src_raw, planned_links)
+        for sc in src_cands:
+            s_disk = root if sc == "/" else root.joinpath(*[c for c in sc.split("/") if c])
+            for dc in dst_cands:
+                skey = ("lit", str(s_disk), dc)
+                if seen_roots is not None:
+                    if skey in seen_roots:
+                        continue
+                    seen_roots.add(skey)
+                base_entries.append((s_disk, dc))
+
+    copied_links = []
+    visited = set()
+    walk = list(reversed(base_entries))
+    while walk:
+        cur_s, cur_d = walk.pop()
+        try:
+            st = os.lstat(cur_s)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            fail(f"cannot lstat C source path {cur_s} in {p}: {exc}")
+        if stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode):
+            fail(f"forbidden device node inside C source tree {cur_s} in {p}: {s!r}")
+        if stat.S_ISLNK(st.st_mode):
+            try:
+                tgt = os.readlink(cur_s)
+            except OSError as exc:
+                fail(f"cannot readlink C source symlink {cur_s} in {p}: {exc}")
+            copied_links.append((cur_d, tgt))
+        elif stat.S_ISDIR(st.st_mode):
+            key = (st.st_dev, st.st_ino)
+            if key in visited:
+                continue
+            visited.add(key)
+            try:
+                with os.scandir(cur_s) as it:
+                    children = sorted(it, key=lambda e: e.name)
+            except OSError as exc:
+                fail(f"cannot scan C source directory {cur_s} in {p}: {exc}")
+            for ch in reversed(children):
+                walk.append((pathlib.Path(ch.path), posixpath.join(cur_d, ch.name)))
+    return copied_links
+
+def _build_tmpfiles_plan(root: pathlib.Path):
+    items = []
+    l_specs = []
+    c_copied_links = []
+    c_copied_set = set()
+    c_specs = []
+    for name, p in resolve_effective_dropins(root, ("etc/tmpfiles.d", "run/tmpfiles.d", "usr/local/lib/tmpfiles.d", "usr/lib/tmpfiles.d"), ".conf"):
+        if name == "static-nodes-permissions.conf" and p in (
+            root / "etc/tmpfiles.d/static-nodes-permissions.conf",
+            root / "usr/lib/tmpfiles.d/static-nodes-permissions.conf",
+        ):
+            continue
+        _, txt = read_utf8_strict(p)
+        for raw_ln in split_lf_lines(txt):
+            s = raw_ln.strip(SYSTEMD_WS)
+            if not s or s.startswith("#"):
+                continue
+            raw_toks, posix_toks, arg7 = _parse_tmpfiles_line(s)
+            if raw_toks is None:
+                fail(f"unbalanced quoting in tmpfiles drop-in {p}: {s!r}")
+            if len(posix_toks) < 2 or len(raw_toks) < 2:
+                fail(f"malformed tmpfiles drop-in line in {p}: {s!r}")
+            tp, raw_path, unq = posix_toks[0], raw_toks[1], posix_toks[1]
+            if "\\" in raw_toks[0] or raw_toks[0] != posix_toks[0]:
+                fail(f"invalid/quoted tmpfiles directive type {raw_toks[0]!r} in {p}: {s!r}")
+            if "\\" in raw_path or "\\" in unq:
+                fail(f"forbidden backslash escape in tmpfiles path in {p}: {s!r}")
+            base_tp = tp[0]
+            if name == "static-nodes.conf" and (p == root / "run/tmpfiles.d/static-nodes.conf"):
+                if base_tp == "c":
+                    if len(posix_toks) < 6 or tp != "c!" or posix_toks[2] != "0600" or posix_toks[3] != "-" or posix_toks[4] != "-" or posix_toks[5] != "-":
+                        fail(f"unexpected static-nodes.conf node entry in {p}: {s!r}")
+                    continue
+                elif base_tp == "d":
+                    if len(posix_toks) != 6 or arg7 is not None or tp != "d" or posix_toks[2] != "0755" or posix_toks[3] != "-" or posix_toks[4] != "-" or posix_toks[5] != "-":
+                        fail(f"unexpected static-nodes.conf dir entry in {p}: {s!r}")
+                    if any(ch in unq for ch in TMPF_GLOB_META) or not unq.startswith("/dev/") or unq.startswith("//") or "//" in unq or posixpath.normpath(unq) != unq:
+                        fail(f"unsafe path in static-nodes.conf dir entry in {p}: {s!r}")
+                    if touches_protected_dev_path(unq) or unq in ("/", "/dev", "/dev/dri", "/dev/accel"):
+                        fail(f"protected path in static-nodes.conf dir entry in {p}: {s!r}")
+                    continue
+                fail(f"unexpected static-nodes.conf entry type in {p}: {s!r}")
+            if base_tp in ("c", "b"):
+                fail(f"forbidden device-node tmpfiles entry {tp!r} in {p}: {s!r}")
+            items.append((p, s, raw_toks, posix_toks, arg7))
+            if base_tp == "L":
+                if "^" in tp or "~" in tp:
+                    fail(f"unsupported/unsafe modifier in L tmpfiles entry {tp!r} in {p}: {s!r}")
+                eff_unq = _unescape_literal_percent(unq)
+                if eff_unq is None or _unescape_literal_percent(raw_path.replace('"', "").replace("'", "")) is None:
+                    fail(f"forbidden runtime specifier in L path in {p}: {s!r}")
+                if not eff_unq.startswith("/"):
+                    fail(f"non-absolute L tmpfiles path {unq!r} in {p}: {s!r}")
+                lp_raw = _normalize_preserve_dotdot(eff_unq)
+                if posixpath.basename(lp_raw) == "..":
+                    fail(f"invalid '..' basename in L tmpfiles path {unq!r} in {p}: {s!r}")
+                if arg7 is not None:
+                    if "\\" in arg7:
+                        fail(f"forbidden backslash escape in L argument in {p}: {s!r}")
+                    eff_arg = _unescape_literal_percent(arg7)
+                    if eff_arg is None:
+                        fail(f"forbidden runtime specifier in L argument in {p}: {s!r}")
+                    eff_tgt = _normalize_preserve_dotdot(eff_arg) if eff_arg.startswith("/") else eff_arg
+                else:
+                    eff_tgt = "/usr/share/factory" + posixpath.normpath(lp_raw)
+                l_specs.append((lp_raw, eff_tgt))
+            elif base_tp == "C":
+                if "^" in tp or "~" in tp:
+                    fail(f"unsupported/unsafe modifier in C tmpfiles entry {tp!r} in {p}: {s!r}")
+                eff_unq = _unescape_literal_percent(unq)
+                if eff_unq is None or _unescape_literal_percent(raw_path.replace('"', "").replace("'", "")) is None:
+                    fail(f"forbidden runtime specifier in C path in {p}: {s!r}")
+                if not eff_unq.startswith("/"):
+                    fail(f"non-absolute C tmpfiles path {unq!r} in {p}: {s!r}")
+                dst_raw = _normalize_preserve_dotdot(eff_unq)
+                if posixpath.basename(dst_raw) == "..":
+                    fail(f"invalid '..' basename in C tmpfiles path {unq!r} in {p}: {s!r}")
+                if arg7 is not None:
+                    if "\\" in arg7:
+                        fail(f"forbidden backslash escape in C argument in {p}: {s!r}")
+                    eff_arg = _unescape_literal_percent(arg7)
+                    if eff_arg is None:
+                        fail(f"forbidden runtime specifier in C argument in {p}: {s!r}")
+                    if not eff_arg.startswith("/"):
+                        fail(f"relative C source path {arg7!r} in {p}: {s!r}")
+                    src_raw = _normalize_preserve_dotdot(eff_arg)
+                else:
+                    src_raw = "/usr/share/factory" + posixpath.normpath(dst_raw)
+                c_specs.append((dst_raw, src_raw, p, s))
+
+    l_specs_set = set(l_specs)
+    seen_c_roots = set()
+    planned_links = {}
+    for _fp_it in range(40):
+        changed = False
+        for lp_raw, eff_tgt in l_specs:
+            lp_norm = posixpath.normpath(lp_raw)
+            if lp_norm == "/":
+                continue
+            raw_par = posixpath.dirname(lp_raw)
+            base_name = posixpath.basename(lp_raw)
+            par_set = {raw_par} | _resolve_all_under_root(root, raw_par, planned_links)
+            if "/var/run" in par_set:
+                par_set.add("/run")
+            for par in sorted(par_set):
+                if par == "/" and not base_name:
+                    continue
+                cand_lp = _normalize_preserve_dotdot(posixpath.join(par, base_name))
+                cur_list = planned_links.setdefault(cand_lp, [])
+                if eff_tgt not in cur_list:
+                    cur_list.append(eff_tgt)
+                    if len(cur_list) > 64:
+                        fail(f"excessive planned symlink targets for {cand_lp!r}")
+                    changed = True
+                if not eff_tgt.startswith("/"):
+                    j_raw = _normalize_preserve_dotdot(posixpath.join(par, eff_tgt))
+                    for abs_tgt in _resolve_all_under_root(root, j_raw, planned_links):
+                        if abs_tgt not in cur_list:
+                            cur_list.append(abs_tgt)
+                            if len(cur_list) > 64:
+                                fail(f"excessive planned symlink targets for {cand_lp!r}")
+                            changed = True
+        for c_dst_raw, c_src_raw, c_p, c_s in c_specs:
+            clinks = _collect_c_source_links(root, c_dst_raw, c_src_raw, c_p, c_s, planned_links=planned_links, seen_roots=seen_c_roots)
+            for c_lp, c_tgt in clinks:
+                ltup = (_normalize_preserve_dotdot(c_lp), _normalize_preserve_dotdot(c_tgt) if c_tgt.startswith("/") else c_tgt)
+                if ltup not in l_specs_set:
+                    l_specs_set.add(ltup)
+                    l_specs.append(ltup)
+                    changed = True
+                if (c_lp, c_tgt) not in c_copied_set:
+                    c_copied_set.add((c_lp, c_tgt))
+                    c_copied_links.append((c_lp, c_tgt))
+                    changed = True
+            if not any(ch in c_src_raw for ch in "*?[]") and not any(ch in c_dst_raw for ch in "*?[]"):
+                src_cands = _expand_c_endpoint(root, c_src_raw, planned_links)
+                dst_cands = _expand_c_endpoint(root, c_dst_raw, planned_links)
+                for sc in src_cands:
+                    for dc in dst_cands:
+                        for lk, tgts in list(planned_links.items()):
+                            if lk == sc or lk.startswith(sc + "/"):
+                                mapped_lp = _normalize_preserve_dotdot(dc + lk[len(sc):])
+                                m_par = posixpath.dirname(mapped_lp)
+                                m_base = posixpath.basename(mapped_lp)
+                                m_par_set = {m_par} | _resolve_all_under_root(root, m_par, planned_links)
+                                if "/var/run" in m_par_set:
+                                    m_par_set.add("/run")
+                                for mpar in sorted(m_par_set):
+                                    mcand = _normalize_preserve_dotdot(posixpath.join(mpar, m_base))
+                                    mlist = planned_links.setdefault(mcand, [])
+                                    for eff_tgt in list(tgts):
+                                        if eff_tgt not in mlist:
+                                            mlist.append(eff_tgt)
+                                            if len(mlist) > 64:
+                                                fail(f"excessive planned symlink targets for {mcand!r}")
+                                            changed = True
+                                        if (mcand, eff_tgt) not in c_copied_set:
+                                            c_copied_set.add((mcand, eff_tgt))
+                                            c_copied_links.append((mcand, eff_tgt))
+                                            changed = True
+                                        if not eff_tgt.startswith("/"):
+                                            j_raw = _normalize_preserve_dotdot(posixpath.join(mpar, eff_tgt))
+                                            for abs_tgt in _resolve_all_under_root(root, j_raw, planned_links):
+                                                if abs_tgt not in mlist:
+                                                    mlist.append(abs_tgt)
+                                                    if len(mlist) > 64:
+                                                        fail(f"excessive planned symlink targets for {mcand!r}")
+                                                    changed = True
+        if not changed:
+            break
+    else:
+        fail("planned tmpfiles symlink fixed-point did not converge")
+    return items, l_specs, c_copied_links, c_specs, planned_links
+
+def validate_other_tmpfiles(root: pathlib.Path) -> None:
+    global _LSTAT_CACHE
+    _LSTAT_CACHE = {}
+    try:
+        _validate_other_tmpfiles_impl(root)
+    finally:
+        _LSTAT_CACHE = None
+
+
+def _validate_other_tmpfiles_impl(root: pathlib.Path) -> None:
+    items, _, c_copied_links, _, planned_links = _build_tmpfiles_plan(root)
+
+    for c_lp, c_tgt in c_copied_links:
+        c_par = posixpath.dirname(c_lp)
+        c_parents = {c_par} | _resolve_all_under_root(root, c_par, planned_links)
+        if "/var/run" in c_parents:
+            c_parents.add("/run")
+        for par in sorted(c_parents):
+            j_raw = _normalize_preserve_dotdot(c_tgt) if c_tgt.startswith("/") else _normalize_preserve_dotdot(posixpath.join(par, c_tgt))
+            c_cands = {posixpath.normpath(j_raw)} | _resolve_all_under_root(root, j_raw, planned_links)
+            for cand in c_cands:
+                if cand in PROTECTED_TMPF_ANCESTORS or touches_protected_dev_path(cand) or _is_proc_root_path(cand) or touches_protected_config_path(cand) or _is_sys_uevent_path(cand):
+                    fail(f"symlink {c_lp!r} -> {c_tgt!r} copied by C directive targets protected device/config hierarchy ({cand!r})")
+
+    for p, s, raw_toks, posix_toks, arg7 in items:
+        try:
+            rel_p = p.relative_to(root).as_posix()
+        except ValueError:
+            rel_p = ""
+        is_allowlisted_stock_cfg = (rel_p, tuple(posix_toks), arg7) in ALLOWLIST_STOCK_TMPF_CONFIG_LINES
+        tp, raw_path, unq = posix_toks[0], raw_toks[1], posix_toks[1]
+        base_tp = tp[0]
+        if base_tp == "L":
+            lp_raw = _normalize_preserve_dotdot(_unescape_literal_percent(unq))
+            lp_norm = posixpath.normpath(lp_raw)
+            if arg7 is not None:
+                eff_arg = _unescape_literal_percent(arg7)
+                if eff_arg.startswith("/"):
+                    arg_raw = _normalize_preserve_dotdot(eff_arg)
+                    for cand in {posixpath.normpath(arg_raw)} | _resolve_all_under_root(root, arg_raw, planned_links):
+                        if cand in PROTECTED_TMPF_ANCESTORS or touches_protected_dev_path(cand) or _is_proc_root_path(cand) or touches_protected_config_path(cand) or _is_sys_uevent_path(cand):
+                            fail(f"tmpfiles L argument targeting protected device/config hierarchy in {p}: {s!r}")
+                else:
+                    par_dir = posixpath.dirname(lp_raw)
+                    parents = {par_dir} | _resolve_all_under_root(root, par_dir, planned_links)
+                    if "/var/run" in parents:
+                        parents.add("/run")
+                    for par in sorted(parents):
+                        j_raw = _normalize_preserve_dotdot(posixpath.join(par, eff_arg))
+                        for cand in {posixpath.normpath(j_raw)} | _resolve_all_under_root(root, j_raw, planned_links):
+                            if cand in PROTECTED_TMPF_ANCESTORS or touches_protected_dev_path(cand) or _is_proc_root_path(cand) or touches_protected_config_path(cand) or _is_sys_uevent_path(cand):
+                                fail(f"tmpfiles L argument targeting protected device/config hierarchy in {p}: {s!r}")
+            if _is_proc_root_path(lp_norm):
+                fail(f"forbidden /proc/*/root tmpfiles path in {p}: {s!r}")
+            for lc in _expand_c_endpoint(root, lp_raw, planned_links):
+                if lc in PROTECTED_CONFIG_TOP_DIRS or touches_protected_config_path(lc) or _is_sys_uevent_path(lc):
+                    fail(f"tmpfiles L destination targeting protected config/trigger dir in {p}: {s!r}")
+            for cand in {lp_norm} | _resolve_all_under_root(root, lp_raw, planned_links):
+                if _is_proc_root_path(cand):
+                    fail(f"resolved /proc/*/root tmpfiles path in {p}: {s!r}")
+                if touches_protected_dev_path(cand) or cand in PROTECTED_TMPF_ANCESTORS or touches_protected_config_path(cand) or _is_sys_uevent_path(cand):
+                    fail(f"tmpfiles L drop-in targeting protected device/config or parent dir in {p}: {s!r}")
+            continue
+
+        if base_tp == "C":
+            dst_raw = _normalize_preserve_dotdot(_unescape_literal_percent(unq))
+            dst_norm = posixpath.normpath(dst_raw)
+            src_raw = _normalize_preserve_dotdot(_unescape_literal_percent(arg7)) if arg7 is not None else ("/usr/share/factory" + dst_norm)
+            for is_dst, cpath in ((False, src_raw), (True, dst_raw)):
+                if any(ch in cpath for ch in "*?[]"):
+                    if any(ch in cpath for ch in "{}~") or _glob_hits_protected_via_symlinks(root, cpath.replace("%", "%%"), base_tp, p, s, planned_links=planned_links):
+                        fail(f"glob C path touching protected hierarchy in {p}: {s!r}")
+                else:
+                    if "~" in cpath:
+                        fail(f"unsafe '~' in C path in {p}: {s!r}")
+                    cnorm = posixpath.normpath(cpath)
+                    if _is_proc_root_path(cnorm):
+                        fail(f"forbidden /proc/*/root C tmpfiles path in {p}: {s!r}")
+                    dc_cands = set(_expand_c_endpoint(root, cpath, planned_links)) if is_dst else set()
+                    res_cands = _resolve_all_under_root(root, cpath, planned_links)
+                    allow_stock_c = is_allowlisted_stock_cfg and is_dst and dc_cands == {dst_norm} and res_cands <= {dst_norm}
+                    if is_dst:
+                        for dc in sorted(dc_cands):
+                            if dc in PROTECTED_CONFIG_TOP_DIRS or _is_sys_uevent_path(dc):
+                                fail(f"tmpfiles C destination targeting protected config/trigger dir in {p}: {s!r}")
+                            if touches_protected_config_path(dc) and not allow_stock_c:
+                                fail(f"tmpfiles C destination targeting protected config/trigger dir in {p}: {s!r}")
+                    for cand in {cnorm} | res_cands:
+                        if cand in PROTECTED_TMPF_ANCESTORS or touches_protected_dev_path(cand) or _is_proc_root_path(cand) or _is_sys_uevent_path(cand):
+                            fail(f"tmpfiles C path targeting protected device/trigger hierarchy in {p}: {s!r}")
+                        if is_dst and (cand in PROTECTED_CONFIG_TOP_DIRS or (touches_protected_config_path(cand) and not allow_stock_c)):
+                            fail(f"tmpfiles C destination targeting protected config hierarchy in {p}: {s!r}")
+            continue
+
+        has_glob_path = any(ch in raw_path for ch in TMPF_GLOB_META) or any(ch in unq for ch in TMPF_GLOB_META)
+        if has_glob_path:
+            if any(_glob_hits_protected_via_symlinks(root, c, base_tp, p, s, planned_links=planned_links) for c in (unq, raw_path.replace('"', "").replace("'", ""))):
+                fail(f"glob/specifier tmpfiles drop-in targeting protected device/config hierarchy in {p}: {s!r}")
+            continue
+        raw_eff = _normalize_preserve_dotdot(unq) if unq.startswith("/") else unq
+        norm = posixpath.normpath(raw_eff)
+        if _is_proc_root_path(norm):
+            fail(f"forbidden /proc/*/root tmpfiles path in {p}: {s!r}")
+        all_cands = {norm} | (_resolve_all_under_root(root, raw_eff, planned_links) if raw_eff.startswith("/") else set())
+        allow_stock_item = is_allowlisted_stock_cfg and all_cands == {norm}
+        for cand in all_cands:
+            if _is_proc_root_path(cand):
+                fail(f"resolved /proc/*/root tmpfiles path in {p}: {s!r}")
+            if base_tp in ("Z", "A", "H", "T") and (cand in PROTECTED_TMPF_ANCESTORS or touches_protected_dev_path(cand)):
+                fail(f"recursive/ACL tmpfiles drop-in targeting protected hierarchy in {p}: {s!r}")
+            if base_tp in ("r", "R", "D", "Z", "A", "H", "T") and cand in PROTECTED_CONFIG_TOP_DIRS:
+                fail(f"destructive/recursive tmpfiles drop-in targeting protected top dir in {p}: {s!r}")
+            if touches_protected_dev_path(cand) or cand in ("/dev", "/dev/dri", "/dev/accel", "/dev/char", "/dev/block") or _is_sys_uevent_path(cand):
+                fail(f"tmpfiles drop-in targeting protected device/config/trigger hierarchy in {p}: {s!r}")
+            if touches_protected_config_path(cand) and not allow_stock_item:
+                fail(f"tmpfiles drop-in targeting protected device/config/trigger hierarchy in {p}: {s!r}")
+            if cand == "/":
+                if len(posix_toks) >= 3 and posix_toks[2] != "-":
+                    if not re.fullmatch(r"0?[0-7]{3}", posix_toks[2]) or int(posix_toks[2], 8) & 0o002 != 0:
+                        fail(f"world-writable root tmpfiles entry in {p}: {s!r}")
+
+def validate_initcpio_overrides(root: pathlib.Path) -> None:
+    base = root / "etc/initcpio"
+    try:
+        bst = os.lstat(base)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        fail(f"cannot inspect initcpio override dir {base}: {exc}")
+    if stat.S_ISLNK(bst.st_mode) or not stat.S_ISDIR(bst.st_mode):
+        fail(f"forbidden non-directory or symlink at {base}")
+    try:
+        with os.scandir(base) as it:
+            top_entries = sorted(list(it), key=lambda e: e.name)
+    except OSError as exc:
+        fail(f"cannot scan initcpio override dir {base}: {exc}")
+    for ent in top_entries:
+        if ent.name not in ("hooks", "install", "post"):
+            fail(f"unexpected entry {ent.path} in {base}")
+        try:
+            est = os.lstat(ent.path)
+        except OSError as exc:
+            fail(f"cannot inspect initcpio override subdir {ent.path}: {exc}")
+        if stat.S_ISLNK(est.st_mode) or not stat.S_ISDIR(est.st_mode):
+            fail(f"forbidden non-directory or symlink at {ent.path}")
+    for sub in ("install", "hooks", "post"):
+        sd = base / sub
+        try:
+            sst = os.lstat(sd)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            fail(f"cannot inspect initcpio override subdir {sd}: {exc}")
+        if stat.S_ISLNK(sst.st_mode) or not stat.S_ISDIR(sst.st_mode):
+            fail(f"forbidden non-directory or symlink at {sd}")
+        try:
+            with os.scandir(sd) as it:
+                entries = sorted(list(it), key=lambda e: e.name)
+        except OSError as exc:
+            fail(f"cannot scan initcpio override subdir {sd}: {exc}")
+        if entries:
+            fail(f"forbidden /etc/initcpio override(s) in {sd}: {[e.name for e in entries]!r}")
+
+def validate_credstore(root: pathlib.Path) -> None:
+    for rel in CREDSTORE_DIRS:
+        d = root / rel
+        try:
+            dst = os.lstat(d)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            fail(f"cannot inspect credential store {d}: {exc}")
+        if stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode):
+            fail(f"forbidden non-directory or symlink at credential store {d}")
+        try:
+            with os.scandir(d) as it:
+                entries = sorted(list(it), key=lambda e: e.name)
+        except OSError as exc:
+            fail(f"cannot scan credential store {d}: {exc}")
+        for ent in entries:
+            try:
+                est = os.lstat(ent.path)
+            except OSError as exc:
+                fail(f"cannot inspect credential entry {ent.path}: {exc}")
+            if stat.S_ISLNK(est.st_mode):
+                fail(f"forbidden symlink inside credential store {d}: {ent.name!r}")
+            if ent.name.startswith(FORBIDDEN_CREDENTIAL_PREFIXES):
+                fail(f"forbidden credential override {ent.name!r} in {d}")
+
+def _parse_uint32(tok: str, ctx: str) -> int:
+    if not tok or len(tok) > 10 or not (tok.isascii() and tok.isdigit()) or (len(tok) > 1 and tok[0] == "0"):
+        fail(f"invalid unsigned integer {tok[:32]!r} in {ctx}")
+    try:
+        val = int(tok, 10)
+    except ValueError as exc:
+        fail(f"invalid integer {tok[:32]!r} in {ctx}: {exc}")
+    if val < 0 or val > 0xFFFFFFFF:
+        fail(f"out-of-range integer {tok!r} in {ctx}")
+    return val
+
+def resolve_protected_gids(root: pathlib.Path):
+    grp_p = root / "etc/group"
+    try:
+        gst = os.lstat(grp_p)
+    except FileNotFoundError:
+        fail(f"missing {grp_p} for --audit-live-nodes")
+    except OSError as exc:
+        fail(f"cannot inspect {grp_p} for --audit-live-nodes: {exc}")
+    if stat.S_ISLNK(gst.st_mode) or not stat.S_ISREG(gst.st_mode):
+        fail(f"forbidden symlink or non-regular file at {grp_p}")
+    _, grp_txt = read_utf8_strict(grp_p)
+    seen_names = set()
+    out = {}
+    long_groups = []
+    for ln in split_lf_lines(grp_txt):
+        if not ln or ln.startswith("#"):
+            continue
+        parts = ln.split(":")
+        if len(parts) != 4 or not IDENTITY_NAME_RE.fullmatch(parts[0]) or len(parts[0]) > 255 or parts[0] in (".", "..") or (parts[0].isascii() and parts[0].isdigit()):
+            fail(f"malformed group entry in {grp_p}: {ln!r}")
+        if parts[0] in seen_names:
+            fail(f"duplicate group name {parts[0]!r} in {grp_p}")
+        seen_names.add(parts[0])
+        gid = _parse_uint32(parts[2], str(grp_p))
+        if len(parts[0]) > 32:
+            long_groups.append((parts[0], gid))
+        if parts[0] in ("kvm", "render"):
+            out[parts[0]] = gid
+    if long_groups:
+        pwd_p = root / "etc/passwd"
+        try:
+            pst = os.lstat(pwd_p)
+        except FileNotFoundError:
+            fail(f"missing {pwd_p} to verify long UPG group(s) in {grp_p}")
+        except OSError as exc:
+            fail(f"cannot inspect {pwd_p} for --audit-live-nodes: {exc}")
+        if stat.S_ISLNK(pst.st_mode) or not stat.S_ISREG(pst.st_mode):
+            fail(f"forbidden symlink or non-regular file at {pwd_p}")
+        _, pwd_txt = read_utf8_strict(pwd_p)
+        seen_unames = set()
+        upg_map = {}
+        for ln in split_lf_lines(pwd_txt):
+            if not ln or ln.startswith("#"):
+                continue
+            parts = ln.split(":")
+            if len(parts) != 7 or not IDENTITY_NAME_RE.fullmatch(parts[0]) or len(parts[0]) > 255 or parts[0] in (".", "..") or (parts[0].isascii() and parts[0].isdigit()):
+                fail(f"malformed passwd entry in {pwd_p}: {ln!r}")
+            if parts[0] in seen_unames:
+                fail(f"duplicate user name {parts[0]!r} in {pwd_p}")
+            seen_unames.add(parts[0])
+            _parse_uint32(parts[2], str(pwd_p))
+            upg_map[parts[0]] = _parse_uint32(parts[3], str(pwd_p))
+        for gname, gid in long_groups:
+            if upg_map.get(gname) != gid:
+                fail(f"malformed standalone group name >32 chars in {grp_p}: {gname!r}")
+    if set(out) != {"kvm", "render"}:
+        fail(f"missing kvm/render groups in {grp_p}: {sorted(out)}")
+    return out
+
+def audit_subid_ranges(root: pathlib.Path, gids) -> None:
+    sys_uid_max = 999
+    sys_gid_max = 999
+    ld_p = root / "etc/login.defs"
+    try:
+        ld_st = os.lstat(ld_p)
+        ld_exists = True
+    except FileNotFoundError:
+        ld_st = None
+        ld_exists = False
+    except OSError as exc:
+        fail(f"cannot inspect {ld_p} for --audit-live-nodes: {exc}")
+    if ld_exists:
+        if stat.S_ISLNK(ld_st.st_mode) or not stat.S_ISREG(ld_st.st_mode):
+            fail(f"forbidden symlink or non-regular file at {ld_p}")
+        _, ld_txt = read_utf8_strict(ld_p)
+        for ln in split_lf_lines(ld_txt):
+            s = ln.split("#", 1)[0].strip(SYSTEMD_WS)
+            if not s:
+                continue
+            toks = _split_ascii_ws(s)
+            if toks[0] in ("SYS_UID_MAX", "SYS_GID_MAX"):
+                if len(toks) != 2:
+                    fail(f"malformed {toks[0]} directive in {ld_p}: {ln!r}")
+                val = _parse_uint32(toks[1], str(ld_p))
+                if toks[0] == "SYS_UID_MAX":
+                    if val > sys_uid_max:
+                        sys_uid_max = val
+                else:
+                    if val > sys_gid_max:
+                        sys_gid_max = val
+            elif toks[0].startswith(("SYS_UID_MAX=", "SYS_GID_MAX=")):
+                fail(f"malformed limit directive in {ld_p}: {ln!r}")
+
+    nss_p = root / "etc/nsswitch.conf"
+    try:
+        nss_st = os.lstat(nss_p)
+        nss_exists = True
+    except FileNotFoundError:
+        nss_st = None
+        nss_exists = False
+    except OSError as exc:
+        fail(f"cannot inspect {nss_p} for --audit-live-nodes: {exc}")
+    if nss_exists:
+        if stat.S_ISLNK(nss_st.st_mode) or not stat.S_ISREG(nss_st.st_mode):
+            fail(f"forbidden symlink or non-regular file at {nss_p}")
+        _, nss_txt = read_utf8_strict(nss_p)
+        seen_subid_nss = False
+        for ln in split_lf_lines(nss_txt):
+            s = ln.lstrip(SYSTEMD_WS)
+            if not s or s.startswith("#") or ":" not in s:
+                continue
+            lhs, rhs = s.split(":", 1)
+            if lhs.strip(SYSTEMD_WS).lower() == "subid":
+                if seen_subid_nss or _split_ascii_ws(rhs) != ["files"]:
+                    fail(f"unsafe or duplicate subid database in {nss_p}: {ln!r}")
+                seen_subid_nss = True
+
+    all_gids = {0: "root", gids["kvm"]: "kvm", gids["render"]: "render"}
+    long_groups = []
+    upg_map = {}
+    grp_p = root / "etc/group"
+    try:
+        gst = os.lstat(grp_p)
+        grp_exists = True
+    except FileNotFoundError:
+        gst = None
+        grp_exists = False
+    except OSError as exc:
+        fail(f"cannot inspect {grp_p} for --audit-live-nodes: {exc}")
+    if grp_exists:
+        if stat.S_ISLNK(gst.st_mode) or not stat.S_ISREG(gst.st_mode):
+            fail(f"forbidden symlink or non-regular file at {grp_p}")
+        _, grp_txt = read_utf8_strict(grp_p)
+        seen_gnames = set()
+        for ln in split_lf_lines(grp_txt):
+            if not ln or ln.startswith("#"):
+                continue
+            parts = ln.split(":")
+            if len(parts) != 4 or not IDENTITY_NAME_RE.fullmatch(parts[0]) or len(parts[0]) > 255 or parts[0] in (".", "..") or (parts[0].isascii() and parts[0].isdigit()):
+                fail(f"malformed group entry in {grp_p}: {ln!r}")
+            if parts[0] in seen_gnames:
+                fail(f"duplicate group name {parts[0]!r} in {grp_p}")
+            seen_gnames.add(parts[0])
+            gid = _parse_uint32(parts[2], str(grp_p))
+            if len(parts[0]) > 32:
+                long_groups.append((parts[0], gid))
+            all_gids.setdefault(gid, parts[0])
+
+    all_uids = {0: "root"}
+    pwd_p = root / "etc/passwd"
+    try:
+        pst = os.lstat(pwd_p)
+        pwd_exists = True
+    except FileNotFoundError:
+        pst = None
+        pwd_exists = False
+    except OSError as exc:
+        fail(f"cannot inspect {pwd_p} for --audit-live-nodes: {exc}")
+    if pwd_exists:
+        if stat.S_ISLNK(pst.st_mode) or not stat.S_ISREG(pst.st_mode):
+            fail(f"forbidden symlink or non-regular file at {pwd_p}")
+        _, pwd_txt = read_utf8_strict(pwd_p)
+        seen_unames = set()
+        for ln in split_lf_lines(pwd_txt):
+            if not ln or ln.startswith("#"):
+                continue
+            parts = ln.split(":")
+            if len(parts) != 7 or not IDENTITY_NAME_RE.fullmatch(parts[0]) or len(parts[0]) > 255 or parts[0] in (".", "..") or (parts[0].isascii() and parts[0].isdigit()):
+                fail(f"malformed passwd entry in {pwd_p}: {ln!r}")
+            if parts[0] in seen_unames:
+                fail(f"duplicate user name {parts[0]!r} in {pwd_p}")
+            seen_unames.add(parts[0])
+            uid = _parse_uint32(parts[2], str(pwd_p))
+            pgid = _parse_uint32(parts[3], str(pwd_p))
+            upg_map[parts[0]] = pgid
+            all_uids.setdefault(uid, parts[0])
+            all_gids.setdefault(pgid, f"passwd-gid:{parts[0]}")
+    else:
+        for _sub_rel in ("etc/subuid", "etc/subgid"):
+            _sub_p = root / _sub_rel
+            try:
+                os.lstat(_sub_p)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                fail(f"cannot inspect {_sub_p} for --audit-live-nodes: {exc}")
+            fail(f"missing {pwd_p} when {_sub_p} exists")
+    for gname, gid in long_groups:
+        if upg_map.get(gname) != gid:
+            fail(f"malformed standalone group name >32 chars in {grp_p}: {gname!r}")
+
+    for rel, is_gid in (("etc/subgid", True), ("etc/subuid", False)):
+        sp = root / rel
+        try:
+            st = os.lstat(sp)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            fail(f"cannot inspect {sp} for --audit-live-nodes: {exc}")
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            fail(f"forbidden symlink or non-regular file at {sp}")
+        _, txt = read_utf8_strict(sp)
+        ranges = []
+        for ln in split_lf_lines(txt):
+            s = ln.strip(SYSTEMD_WS)
+            if not s or s.startswith("#"):
+                continue
+            parts = ln.split(":")
+            if len(parts) != 3 or not parts[0]:
+                fail(f"malformed subordinate ID entry in {sp}: {ln!r}")
+            if parts[0].isascii() and parts[0].isdigit():
+                _parse_uint32(parts[0], str(sp))
+            elif not IDENTITY_NAME_RE.fullmatch(parts[0]) or len(parts[0]) > 255 or parts[0] in (".", ".."):
+                fail(f"malformed subordinate ID owner {parts[0]!r} in {sp}: {ln!r}")
+            start = _parse_uint32(parts[1], str(sp))
+            count = _parse_uint32(parts[2], str(sp))
+            if count == 0:
+                continue
+            end_excl = start + count
+            if end_excl > 0x100000000:
+                fail(f"subordinate ID range {start}:{count} in {sp} exceeds 32-bit ID space")
+            if is_gid:
+                if start <= sys_gid_max:
+                    fail(f"subgid range {start}:{count} in {sp} overlaps system GID range 0..{sys_gid_max}")
+                for gid, gname in all_gids.items():
+                    if start <= gid < end_excl:
+                        fail(f"subgid range {start}:{count} in {sp} overlaps existing group {gname} ({gid})")
+            else:
+                if start <= sys_uid_max:
+                    fail(f"subuid range {start}:{count} in {sp} overlaps system UID range 0..{sys_uid_max}")
+                for uid, uname in all_uids.items():
+                    if start <= uid < end_excl:
+                        fail(f"subuid range {start}:{count} in {sp} overlaps existing user {uname} ({uid})")
+            ranges.append((start, end_excl, parts[0]))
+        ranges.sort()
+        for idx in range(1, len(ranges)):
+            p_start, p_end, p_owner = ranges[idx - 1]
+            c_start, c_end, c_owner = ranges[idx]
+            if p_end > c_start:
+                fail(f"overlapping subordinate ID ranges in {sp}: {p_owner}:{p_start}:{p_end - p_start} and {c_owner}:{c_start}:{c_end - c_start}")
+
+def audit_live_nodes(root: pathlib.Path) -> None:
+    gids = resolve_protected_gids(root)
+    audit_subid_ranges(root, gids)
+    try:
+        is_live_host = os.path.realpath(root) == "/"
+    except OSError as exc:
+        fail(f"cannot resolve audit root {root}: {exc}")
+    dev = root / "dev"
+    try:
+        dev_lst = os.lstat(dev)
+    except FileNotFoundError:
+        if is_live_host:
+            fail(f"missing live device directory {dev}")
+        return
+    except OSError as exc:
+        fail(f"cannot lstat live device directory {dev}: {exc}")
+    if stat.S_ISLNK(dev_lst.st_mode):
+        fail(f"forbidden symlink at live device directory {dev}")
+    try:
+        dev_st = os.stat(dev)
+    except FileNotFoundError:
+        fail(f"device directory {dev} disappeared between lstat and stat")
+    except OSError as exc:
+        fail(f"cannot stat live device directory {dev}: {exc}")
+    if not stat.S_ISDIR(dev_st.st_mode):
+        fail(f"live device path {dev} is not a directory")
+    targets = [
+        (dev / "kvm", "kvm"),
+        (dev / "vsock", "kvm"),
+        (dev / "vhost-vsock", "kvm"),
+        (dev / "vhost-net", "kvm"),
+        (dev / "kfd", "render"),
+    ]
+    for sub_d, pat_pref in ((dev / "dri", "renderD"), (dev / "accel", "accel")):
+        try:
+            with os.scandir(sub_d) as it:
+                sub_entries = sorted((e.name, pathlib.Path(e.path)) for e in it if e.name.startswith(pat_pref))
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            fail(f"cannot enumerate live device directory {sub_d}: {exc}")
+        for _, ep in sub_entries:
+            targets.append((ep, "render"))
+    canonical_paths = {p for p, _ in targets}
+    protected_rdevs = {(10, 232), (10, 238), (10, 241)}
+    vsock_rdev = None
+    for p, grp_name in targets:
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            fail(f"cannot lstat live device node {p}: {exc}")
+        if stat.S_ISLNK(st.st_mode):
+            fail(f"forbidden symlink at protected device path {p}")
+        if is_live_host:
+            if not stat.S_ISCHR(st.st_mode):
+                fail(f"protected live device path {p} is not a character device")
+        else:
+            if not (stat.S_ISCHR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+                fail(f"protected fixture device path {p} has unexpected file type")
+        if stat.S_ISCHR(st.st_mode):
+            maj, mino = os.major(st.st_rdev), os.minor(st.st_rdev)
+            if p == dev / "kvm":
+                fam_ok = (maj, mino) == (10, 232)
+            elif p == dev / "vhost-net":
+                fam_ok = (maj, mino) == (10, 238)
+            elif p == dev / "vhost-vsock":
+                fam_ok = (maj, mino) == (10, 241)
+            elif p == dev / "vsock":
+                fam_ok = maj == 10 and mino not in (232, 238, 241)
+                if fam_ok:
+                    vsock_rdev = (maj, mino)
+            elif p == dev / "kfd":
+                fam_ok = (
+                    (maj, mino) not in {(10, 232), (10, 238), (10, 241)}
+                    and (vsock_rdev is None or (maj, mino) != vsock_rdev)
+                    and not (maj == 226 and 128 <= mino <= 191)
+                    and not (maj == 261 and 0 <= mino <= 63)
+                )
+            elif p.parent == dev / "dri":
+                fam_ok = maj == 226 and 128 <= mino <= 191 and p.name == f"renderD{mino}"
+            elif p.parent == dev / "accel":
+                fam_ok = maj == 261 and 0 <= mino <= 63 and p.name == f"accel{mino}"
+            else:
+                fam_ok = False
+            if not fam_ok:
+                fail(f"unexpected character device major:minor {maj}:{mino} at canonical protected path {p}")
+            protected_rdevs.add((maj, mino))
+        if st.st_uid != 0:
+            fail(f"non-root UID {st.st_uid} on live protected node {p} (expected 0)")
+        perm = stat.S_IMODE(st.st_mode)
+        if perm & 0o7007 != 0 or perm != 0o0660:
+            fail(f"unsafe mode {oct(perm)} on live protected node {p} (expected 0o660)")
+        if st.st_gid != gids[grp_name]:
+            fail(f"wrong GID {st.st_gid} on live protected node {p} (expected {grp_name}={gids[grp_name]})")
+        try:
+            xattrs = os.listxattr(p, follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+                xattrs = []
+            else:
+                fail(f"cannot inspect xattrs on live protected node {p}: {exc}")
+        if any(x in ("system.posix_acl_access", "system.posix_acl_default") for x in xattrs):
+            fail(f"forbidden POSIX ACL xattr on live protected node {p}: {xattrs!r}")
+
+    def _is_protected_rdev(maj: int, mino: int) -> bool:
+        if (maj, mino) in protected_rdevs:
+            return True
+        if maj == 226 and 128 <= mino <= 191:
+            return True
+        if maj == 261 and 0 <= mino <= 63:
+            return True
+        return False
+
+    visited_dirs = {(dev_st.st_dev, dev_st.st_ino)}
+    stack = [dev]
+    while stack:
+        cur_dir = stack.pop()
+        try:
+            with os.scandir(cur_dir) as it:
+                entries = sorted(list(it), key=lambda e: e.name)
+        except FileNotFoundError:
+            if cur_dir == dev:
+                fail(f"device directory {dev} disappeared during scan")
+            continue
+        except OSError as exc:
+            fail(f"cannot scan live device directory {cur_dir}: {exc}")
+        subdirs = []
+        for ent in entries:
+            if cur_dir == dev and ent.name in ("pts", "shm", "mqueue", "hugepages"):
+                continue
+            ep = pathlib.Path(ent.path)
+            try:
+                est = os.lstat(ep)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                fail(f"cannot lstat live device entry {ep}: {exc}")
+            if stat.S_ISLNK(est.st_mode):
+                continue
+            if stat.S_ISDIR(est.st_mode):
+                dkey = (est.st_dev, est.st_ino)
+                if dkey not in visited_dirs:
+                    visited_dirs.add(dkey)
+                    subdirs.append(ep)
+            elif stat.S_ISCHR(est.st_mode) and ep not in canonical_paths:
+                if _is_protected_rdev(os.major(est.st_rdev), os.minor(est.st_rdev)):
+                    fail(f"unauthorized non-canonical character device alias {ep} ({os.major(est.st_rdev)}:{os.minor(est.st_rdev)})")
+        for sd in reversed(subdirs):
+            stack.append(sd)
+
+def generate_udev_50(v_raw: str) -> str:
+    u_lines = [HEADER]
+    seen_u = set()
+    seen_static = set()
+    for ln in split_lf_lines(v_raw):
+        m = re.match(
+            r'^((?:SUBSYSTEM=="drm",[ \t]*KERNEL=="(renderD\*)"|SUBSYSTEM=="(kfd|accel)"|KERNEL=="(kvm|vhost-vsock|vhost-net|vsock)")[^#\n]*?)MODE="0666"(.*)$',
+            ln,
+        )
+        if m:
+            d = m.group(2) or m.group(3) or m.group(4)
+            seen_u.add(d)
+            if f'static_node={d}' in ln:
+                seen_static.add(d)
+            p, s = m.group(1), m.group(5)
+            if d == "vsock" and 'GROUP=' not in ln:
+                ln = f'{p}GROUP="kvm", MODE="0660"{s}'
+            else:
+                ln = f'{p}MODE="0660"{s}'
+        u_lines.append(ln)
+    if seen_u != REQ_UDEV or seen_static != REQ_STATIC:
+        fail(f"udev drift {seen_u!r} static={seen_static!r}")
+    return "\n".join(u_lines) + "\n"
+
+def generate_tmpfiles(v_raw: str) -> str:
+    t_lines = [HEADER]
+    seen_t = set()
+    for ln in split_lf_lines(v_raw):
+        m = re.match(r"^(z[ \t]+/dev/(kvm|vhost-net|vhost-vsock)[ \t]+)0666([ \t]+-[ \t]+kvm[ \t]+-.*)$", ln)
+        if m:
+            seen_t.add(m.group(2))
+            ln = f"{m.group(1)}0660{m.group(3)}"
+        t_lines.append(ln)
+    if seen_t != REQ_TMPF:
+        fail(f"tmpfiles drift {seen_t!r}")
+    if not any(not ln.lstrip(SYSTEMD_WS).startswith("#") and len(_split_ascii_ws(ln)) >= 2 and _split_ascii_ws(ln)[1] == "/dev/vsock" for ln in t_lines):
+        t_lines.append("z /dev/vsock        0660 - kvm   -")
+    return "\n".join(t_lines) + "\n"
+
+def atomic_write(dst: pathlib.Path, content: str) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.tmp.", dir=str(dst.parent))
+    tmp = pathlib.Path(tmp_name)
+    try:
+        try:
+            os.fchmod(fd, 0o644)
+            mv = memoryview(content.encode("utf-8"))
+            off = 0
+            while off < len(mv):
+                n = os.write(fd, mv[off:])
+                if n <= 0:
+                    raise OSError("short write")
+                off += n
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, dst)
+        dfd = os.open(dst.parent, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    finally:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default="/")
+    ap.add_argument("--require-vendor", action="store_true")
+    ap.add_argument("--validate-only", action="store_true")
+    ap.add_argument("--require-tmpfiles", action="store_true")
+    ap.add_argument("--audit-live-nodes", action="store_true")
+    args = ap.parse_args()
+    root = pathlib.Path(args.root)
+    validate_initcpio_overrides(root)
+    validate_credstore(root)
+
+    d_udev50 = root / "etc/udev/rules.d/50-udev-default.rules"
+    d_udev90 = root / "etc/udev/rules.d/90-omarchy-server-devices.rules"
+    d_tmpf = root / "etc/tmpfiles.d/static-nodes-permissions.conf"
+    v_udev = root / "usr/lib/udev/rules.d/50-udev-default.rules"
+    v_tmpf = root / "usr/lib/tmpfiles.d/static-nodes-permissions.conf"
+
+    if args.validate_only:
+        for p in (v_udev, d_udev50, d_udev90):
+            if not _is_file_strict(p):
+                fail(f"missing vendor/shadow/rule file {p}")
+        _, v_udev_txt = read_utf8_strict(v_udev)
+        expected_u_txt = generate_udev_50(v_udev_txt)
+        validate_udev_50(expected_u_txt, run_udevadm=True)
+        d_udev50_bytes, _ = read_utf8_strict(d_udev50)
+        if d_udev50_bytes != expected_u_txt.encode("utf-8"):
+            fail(f"50-udev-default.rules bytes do not match vendor-generated shadow for {d_udev50}")
+        _, d_udev90_txt = read_utf8_strict(d_udev90)
+        validate_udev_90(d_udev90_txt, run_udevadm=True)
+        validate_other_udev_rules(root)
+        if args.require_tmpfiles:
+            for p in (v_tmpf, d_tmpf):
+                if not _is_file_strict(p):
+                    fail(f"missing vendor/shadow tmpfiles file {p}")
+            _, v_tmpf_txt = read_utf8_strict(v_tmpf)
+            expected_t_txt = generate_tmpfiles(v_tmpf_txt)
+            validate_tmpfiles(expected_t_txt)
+            d_tmpf_bytes, _ = read_utf8_strict(d_tmpf)
+            if d_tmpf_bytes != expected_t_txt.encode("utf-8"):
+                fail(f"static-nodes-permissions.conf bytes do not match vendor-generated shadow for {d_tmpf}")
+            validate_other_tmpfiles(root)
+        if args.audit_live_nodes:
+            audit_live_nodes(root)
+        sys.exit(0)
+
+    if not (_is_file_strict(v_udev) and _is_file_strict(v_tmpf)):
+        if args.require_vendor:
+            fail("missing vendor files")
+        sys.exit(0)
+
+    _, v_udev_txt = read_utf8_strict(v_udev)
+    _, v_tmpf_txt = read_utf8_strict(v_tmpf)
+    u_txt = generate_udev_50(v_udev_txt)
+    t_txt = generate_tmpfiles(v_tmpf_txt)
+
+    validate_udev_50(u_txt, run_udevadm=True)
+    if _is_file_strict(d_udev90):
+        validate_udev_90(read_utf8_strict(d_udev90)[1], run_udevadm=True)
+    validate_other_udev_rules(root)
+    validate_tmpfiles(t_txt)
+    validate_other_tmpfiles(root)
+    if args.audit_live_nodes:
+        audit_live_nodes(root)
+
+    atomic_write(d_udev50, u_txt)
+    atomic_write(d_tmpf, t_txt)
+
+if __name__ == "__main__":
+    main()

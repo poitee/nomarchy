@@ -1,0 +1,12 @@
+# Role: recovery-nbde (Encrypted bare-metal Profile B unattended unlock + SSH recovery)
+clevis
+jose
+cryptsetup
+jq
+luksmeta
+tpm2-tools
+tinyssh
+mkinitcpio-tinyssh
+mkinitcpio-netconf
+mkinitcpio-utils
+sbctl

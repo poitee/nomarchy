@@ -1,0 +1,74 @@
+#!/bin/bash
+# omarchy:summary=Manage fast /data/workspaces Git worktrees with per-worktree fsmonitor lifecycle and commit-graph priming
+# omarchy:edition=server
+
+set -euo pipefail
+
+WORKSPACES_ROOT="${OMARCHY_WORKSPACES_DIR:-/data/workspaces}"
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  omarchy-worktree create <repo> <name> [ref]
+  omarchy-worktree remove <repo> <name>
+  omarchy-worktree list <repo>
+EOF
+  exit 2
+}
+
+validate_name() {
+  local name="$1"
+  if [[ -z $name || $name == "." || $name == ".." || $name == *"/"* || $name == *".."* ]]; then
+    echo "E_WORKTREE_INVALID_NAME: $name" >&2
+    exit 2
+  fi
+}
+
+(( $# >= 2 )) || usage
+cmd="$1"
+repo="$2"
+
+case "$cmd" in
+  create)
+    (( $# == 3 || $# == 4 )) || usage
+    name="$3"
+    ref="${4:-HEAD}"
+    validate_name "$name"
+    mkdir -p "$WORKSPACES_ROOT"
+    wt_dir="$WORKSPACES_ROOT/$name"
+    [[ ! -e $wt_dir ]] || { echo "E_WORKTREE_EXISTS: $wt_dir" >&2; exit 1; }
+
+    if git -C "$repo" show-ref --verify --quiet "refs/heads/$name"; then
+      git -C "$repo" worktree add -q "$wt_dir" "$name"
+    else
+      git -C "$repo" worktree add -q -b "$name" "$wt_dir" "$ref"
+    fi
+
+    git -C "$repo" config extensions.worktreeConfig true
+    git -C "$wt_dir" config --worktree core.fsmonitor true
+    git -C "$wt_dir" config --worktree core.untrackedCache true
+    git -C "$repo" commit-graph write --reachable --changed-paths >/dev/null 2>&1 || true
+    git -C "$wt_dir" status --porcelain >/dev/null
+    printf '%s\n' "$wt_dir"
+    ;;
+  remove)
+    (( $# == 3 )) || usage
+    name="$3"
+    validate_name "$name"
+    wt_dir="$WORKSPACES_ROOT/$name"
+    if [[ -d $wt_dir ]]; then
+      git -C "$wt_dir" fsmonitor--daemon stop >/dev/null 2>&1 || true
+      git -C "$repo" worktree remove --force "$wt_dir"
+    fi
+    if git -C "$repo" show-ref --verify --quiet "refs/heads/$name"; then
+      git -C "$repo" branch -D -q "$name"
+    fi
+    ;;
+  list)
+    (( $# == 2 )) || usage
+    exec git -C "$repo" worktree list
+    ;;
+  *)
+    usage
+    ;;
+esac

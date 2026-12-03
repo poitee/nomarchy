@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Validate Omarchy Server base+extra+role package split against baseline and pacman."""
+
+import argparse
+import pathlib
+import subprocess
+import sys
+
+EXPECTED_EXTRA = frozenset({
+    "base", "btrfs-progs", "e2fsprogs", "xfsprogs",
+    "linux-omarchy", "linux-firmware", "limine",
+    "limine-mkinitcpio-hook", "limine-snapper-sync", "snapper",
+    "zram-generator", "openssh", "tailscale", "kbd", "terminus-font",
+    "restic", "ncdu", "lazydocker", "sbctl", "sbsigntools",
+    "efitools", "age", "systemd-ukify",
+})
+FORBIDDEN_BASE_OR_WORKER = frozenset({"docker", "containerd", "docker-buildx", "docker-compose"})
+
+
+def read_list(path: pathlib.Path) -> list[str]:
+    return [
+        ln.strip()
+        for ln in path.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", default=str(pathlib.Path(__file__).resolve().parent.parent))
+    ap.add_argument("--base", default="/usr/share/omarchy/install/omarchy-base.packages")
+    ap.add_argument("--skip-pacman", action="store_true")
+    args = ap.parse_args()
+
+    repo = pathlib.Path(args.repo)
+    base = read_list(pathlib.Path(args.base))
+    kept = read_list(repo / "install/omarchy-server.packages")
+    drop = read_list(repo / "install/omarchy-server.dropped")
+    extra = read_list(repo / "install/omarchy-server-extra.packages")
+
+    assert len(base) == 162, f"base count={len(base)}"
+    assert len(kept) == 53 and len(set(kept)) == 53, f"kept={len(kept)}"
+    assert len(drop) == 109 and len(set(drop)) == 109, f"drop={len(drop)}"
+    assert len(extra) == 23 and len(set(extra)) == 23, f"extra={len(extra)}"
+    assert set(kept) & set(drop) == set(), "kept & drop overlap"
+    assert set(kept) | set(drop) == set(base), "kept | drop != base"
+    assert set(extra) & set(kept) == set(), "extra & kept overlap"
+    assert set(extra) == EXPECTED_EXTRA, f"extra mismatch: {set(extra) ^ EXPECTED_EXTRA}"
+    assert not ((set(kept) | set(extra)) & FORBIDDEN_BASE_OR_WORKER), "docker in base"
+
+    role_pkgs: list[str] = []
+    for role in ("inference", "agent-worker", "recovery-nbde"):
+        rp = repo / f"install/server/roles/{role}.packages"
+        pkgs = read_list(rp)
+        if role == "agent-worker":
+            assert not (set(pkgs) & FORBIDDEN_BASE_OR_WORKER), f"docker in {role}"
+        role_pkgs.extend(pkgs)
+
+    all_check = sorted({
+        "neovim" if p == "nvim" else p.split(">=")[0]
+        for p in (kept + extra + role_pkgs)
+        if p != "omarchy-local-ai"
+    })
+    if not args.skip_pacman:
+        subprocess.run(["pacman", "-Sp", *all_check], check=True, capture_output=True, text=True)
+    print(f"OK: 53 + 109 = 162, 23 extra, {len(all_check)} resolved packages (0 Docker in base/agent-worker)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

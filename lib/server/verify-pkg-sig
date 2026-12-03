@@ -1,0 +1,52 @@
+#!/bin/bash
+# omarchy:summary=Verify Pacman package signature via direct gpg --status-fd 1 without pacman-key PIPESTATUS bug
+# omarchy:edition=common
+
+set -euo pipefail
+
+usage() {
+  echo "Usage: verify-pkg-sig <pkg.tar.zst> [<pkg.tar.zst.sig>]" >&2
+  exit 2
+}
+
+(( $# >= 1 && $# <= 2 )) || usage
+pkg="$1"
+sig="${2:-${pkg}.sig}"
+
+[[ -f $pkg && -r $pkg ]] || { echo "E_SIG_MISSING_PKG: $pkg" >&2; exit 1; }
+[[ -f $sig && -r $sig ]] || { echo "E_SIG_MISSING_SIG: $sig" >&2; exit 1; }
+
+# Reject ASCII-armored signatures cleanly; pacman expects binary OpenPGP .sig files
+if grep -q -- "BEGIN PGP SIGNATURE" "$sig" 2>/dev/null; then
+  echo "E_SIG_ARMORED: ASCII-armored signature rejected: $sig" >&2
+  exit 1
+fi
+
+gpghome="${PACMAN_GPGDIR:-/etc/pacman.d/gnupg}"
+[[ -d $gpghome ]] || { echo "E_SIG_NO_GPGHOME: $gpghome" >&2; exit 1; }
+
+status_out=""
+gpg_rc=0
+status_out=$(gpg --homedir "$gpghome" --batch --no-permission-warning --status-fd 1 --verify "$sig" "$pkg" 2>/dev/null) || gpg_rc=$?
+
+if (( gpg_rc != 0 )); then
+  echo "E_SIG_GPG_FAILED: gpg exited $gpg_rc for $pkg" >&2
+  exit 1
+fi
+
+if ! grep -qE '^\[GNUPG:\] VALIDSIG ' <<< "$status_out"; then
+  echo "E_SIG_NO_VALIDSIG: missing VALIDSIG for $pkg" >&2
+  exit 1
+fi
+
+if ! grep -qE '^\[GNUPG:\] TRUST_(FULLY|ULTIMATE)([[:space:]]|$)' <<< "$status_out"; then
+  echo "E_SIG_UNTRUSTED: signature lacks TRUST_FULLY or TRUST_ULTIMATE for $pkg" >&2
+  exit 1
+fi
+
+if grep -qE '^\[GNUPG:\] (BADSIG|ERRSIG|EXPKEYSIG|REVKEYSIG|KEYEXPIRED|SIGEXPIRED)([[:space:]]|$)' <<< "$status_out"; then
+  echo "E_SIG_REVOKED_OR_EXPIRED: invalid trust tag for $pkg" >&2
+  exit 1
+fi
+
+exit 0

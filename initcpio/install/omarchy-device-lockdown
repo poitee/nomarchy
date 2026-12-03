@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+build() {
+    local r="${OMARCHY_LOCKDOWN_ROOT:-}"
+    local sync_bin="${OMARCHY_SYNC_LOCKDOWN_BIN:-/usr/lib/omarchy/server/sync-device-lockdown}"
+    local -a vargs=(--validate-only --root "${r:-/}")
+    if [[ -f "$BUILDROOT/etc/group" ]]; then
+        vargs+=(--require-tmpfiles)
+    elif [[ -f "$BUILDROOT/usr/lib/tmpfiles.d/static-nodes-permissions.conf" ]]; then
+        die "Vendor static-nodes-permissions.conf present without /etc/group"
+    fi
+    "$sync_bin" "${vargs[@]}" || die "Device lockdown validation failed for ${r:-/}"
+    add_file "${r}/etc/udev/rules.d/50-udev-default.rules" "/etc/udev/rules.d/50-udev-default.rules" || die "Failed to add 50-udev-default.rules"
+    add_file "${r}/etc/udev/rules.d/90-omarchy-server-devices.rules" "/etc/udev/rules.d/90-omarchy-server-devices.rules" || die "Failed to add 90-omarchy-server-devices.rules"
+    if [[ -f "$BUILDROOT/etc/group" ]]; then
+        add_file "${r}/etc/tmpfiles.d/static-nodes-permissions.conf" "/etc/tmpfiles.d/static-nodes-permissions.conf" || die "Failed to add static-nodes-permissions.conf"
+    fi
+}
+
+help() {
+    cat <<'HELPEOF'
+Validates and bundles hardened 0660 static-node udev rules and tmpfiles overrides.
+HELPEOF
+}

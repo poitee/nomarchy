@@ -1,0 +1,385 @@
+#!/bin/bash
+# Build a bootable UEFI/Btrfs Omarchy Server qcow2 image ($OMARCHY_BUILD_DIR/nomarchy-server.qcow2)
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_DIR="${OMARCHY_BUILD_DIR:-/var/tmp/nomarchy-build}"
+RAW_IMG="$BUILD_DIR/nomarchy-server.raw"
+QCOW_IMG="$BUILD_DIR/nomarchy-server.qcow2"
+MNT="$BUILD_DIR/mnt"
+HOSTNAME_VAL="${OMARCHY_VM_HOSTNAME:-nomarchy-server}"
+
+CALLER_HOME="${HOME}"
+if [[ -n ${SUDO_USER:-} ]]; then
+  CALLER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+fi
+AUTH_KEYS_SRC="${OMARCHY_AUTH_KEYS_SRC:-${CALLER_HOME}/.ssh/authorized_keys}"
+EXTRA_PUB_SRC="${OMARCHY_SSH_PUBKEY_FILE:-}"
+OWNER_PW_FILE="${OMARCHY_OWNER_PW_FILE:-}"
+REMOTE_AI_URL="${OMARCHY_EGRESS_REMOTE_AI_URL:-http://127.0.0.1:18400}"
+
+LOOP_DEV=""
+cleanup() {
+  set +e
+  if mountpoint -q "$MNT" 2>/dev/null || grep -q " $MNT" /proc/mounts 2>/dev/null; then
+    umount -R "$MNT" 2>/dev/null || true
+  fi
+  if [[ -n $LOOP_DEV ]]; then
+    losetup -d "$LOOP_DEV" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+(( EUID == 0 )) || { echo "Run with sudo" >&2; exit 1; }
+if [[ ! -r $AUTH_KEYS_SRC && ! ( -n $EXTRA_PUB_SRC && -r $EXTRA_PUB_SRC ) ]]; then
+  echo "No readable SSH public key found (set OMARCHY_AUTH_KEYS_SRC or OMARCHY_SSH_PUBKEY_FILE)" >&2
+  exit 1
+fi
+
+mkdir -p "$BUILD_DIR" "$MNT"
+rm -f "$RAW_IMG" "$QCOW_IMG"
+
+echo "=== [1/7] Creating 24 GiB sparse GPT + Btrfs + ext4 /data image ==="
+truncate -s 24G "$RAW_IMG"
+sfdisk --quiet "$RAW_IMG" <<'EOF'
+label: gpt
+size=512M, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="EFI"
+size=12G, type=0FC63DAF-8483-4772-8E79-3D69D8477DE0, name="omarchy-root"
+type=0FC63DAF-8483-4772-8E79-3D69D8477DE0, name="omarchy-data"
+EOF
+
+LOOP_DEV=$(losetup --find --show --partscan "$RAW_IMG")
+for _ in $(seq 1 40); do
+  [[ -b "${LOOP_DEV}p1" && -b "${LOOP_DEV}p2" && -b "${LOOP_DEV}p3" ]] && break
+  partprobe "$LOOP_DEV" 2>/dev/null || true
+  sleep 0.1
+done
+[[ -b "${LOOP_DEV}p1" && -b "${LOOP_DEV}p2" && -b "${LOOP_DEV}p3" ]] || { echo "Loop partitions missing on $LOOP_DEV" >&2; exit 1; }
+
+mkfs.vfat -F32 -n EFI "${LOOP_DEV}p1" >/dev/null
+mkfs.btrfs -q -f -L omarchy-root "${LOOP_DEV}p2"
+mkfs.ext4 -q -F -L omarchy-data -O fast_commit "${LOOP_DEV}p3"
+
+mount "${LOOP_DEV}p2" "$MNT"
+btrfs subvolume create "$MNT/@" >/dev/null
+btrfs subvolume create "$MNT/@home" >/dev/null
+btrfs subvolume create "$MNT/@omarchy-state" >/dev/null
+umount "$MNT"
+
+mount -o compress=zstd:1,noatime,ssd,discard=async,space_cache=v2,commit=60,subvol=@ "${LOOP_DEV}p2" "$MNT"
+mkdir -p "$MNT/boot" "$MNT/home" "$MNT/var/lib/omarchy/state" "$MNT/data"
+mount -o noatime,ssd,discard=async,space_cache=v2,commit=60,subvol=@home "${LOOP_DEV}p2" "$MNT/home"
+mount -o compress=zstd:1,noatime,ssd,discard=async,space_cache=v2,commit=60,subvol=@omarchy-state "${LOOP_DEV}p2" "$MNT/var/lib/omarchy/state"
+mount -o noatime,commit=60,data=ordered "${LOOP_DEV}p3" "$MNT/data"
+mount "${LOOP_DEV}p1" "$MNT/boot"
+
+PART2_UUID=$(blkid -s PARTUUID -o value "${LOOP_DEV}p2")
+[[ -n $PART2_UUID ]] || { echo "Failed to read PARTUUID of ${LOOP_DEV}p2" >&2; exit 1; }
+echo "Root PARTUUID: $PART2_UUID"
+
+mkdir -p "$MNT/etc/default" "$MNT/boot/EFI/BOOT"
+printf '%s\n' "$(tr -d '-' < /proc/sys/kernel/random/uuid)" > "$MNT/etc/machine-id"
+chmod 0444 "$MNT/etc/machine-id"
+printf 'server\n' > "$MNT/etc/omarchy-edition"
+chmod 0644 "$MNT/etc/omarchy-edition"
+cat > "$MNT/etc/default/limine" <<EOF
+ESP_PATH="/boot"
+ENABLE_UKI=yes
+ENABLE_LIMINE_FALLBACK=no
+SET_LIMINE_AS_FALLBACK=no
+KERNEL_CMDLINE[default]+="root=PARTUUID=${PART2_UUID} zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs clocksource=kvm-clock quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog console=tty0 console=ttyS0,115200"
+EOF
+
+echo "=== [2/7] Collecting Server package list ==="
+readarray -t PKGS < <(python3 - "$REPO" <<'PY'
+import pathlib, sys
+repo = pathlib.Path(sys.argv[1])
+def read_list(rel):
+    return [ln.strip() for ln in (repo / rel).read_text().splitlines() if ln.strip() and not ln.strip().startswith("#")]
+kept = ["neovim" if p == "nvim" else p for p in read_list("install/omarchy-server.packages")]
+extra = read_list("install/omarchy-server-extra.packages")
+runtime = [
+    "docker", "docker-buildx", "docker-compose", "caddy", "crun",
+    "bubblewrap", "tinyproxy", "socat", "nftables", "iptables-nft",
+    "qemu-guest-agent", "herdr-core", "polkit", "python",
+]
+for p in sorted(set(kept + extra + runtime)):
+    print(p)
+PY
+)
+echo "Installing ${#PKGS[@]} requested server packages via pacstrap -c -P..."
+
+echo "=== [3/7] Running pacstrap ==="
+pacstrap -c -P "$MNT" "${PKGS[@]}"
+
+echo "=== [4/7] Installing Omarchy Server files & configuration ==="
+mkdir -p "$MNT/usr/share/omarchy/bin" \
+  "$MNT/usr/share/omarchy/lib/server" \
+  "$MNT/usr/share/omarchy/install/server/roles" \
+  "$MNT/usr/share/omarchy/default" \
+  "$MNT/usr/lib/omarchy/server" \
+  "$MNT/usr/lib/initcpio/install" \
+  "$MNT/etc/sysusers.d" \
+  "$MNT/etc/tmpfiles.d" \
+  "$MNT/etc/udev/rules.d" \
+  "$MNT/etc/modprobe.d" \
+  "$MNT/etc/sysctl.d" \
+  "$MNT/etc/security/limits.d" \
+  "$MNT/etc/systemd/network" \
+  "$MNT/etc/systemd/journald.conf.d" \
+  "$MNT/etc/omarchy-egress" \
+  "$MNT/etc/systemd/system/docker.service.d" \
+  "$MNT/etc/ssh/sshd_config.d" \
+  "$MNT/etc/pam.d" \
+  "$MNT/etc/sudoers.d" \
+  "$MNT/etc/docker" \
+  "$MNT/etc/containerd" \
+  "$MNT/etc/kernel" \
+  "$MNT/etc/mkinitcpio.conf.d" \
+  "$MNT/var/lib/systemd/linger" \
+  "$MNT/var/log/omarchy" \
+  "$MNT/var/log/omarchy-egress"
+
+install -m 0755 "$REPO/bin/omarchy-edition" "$MNT/usr/share/omarchy/bin/omarchy-edition"
+install -m 0755 "$REPO/bin/omarchy-edition-server" "$MNT/usr/share/omarchy/bin/omarchy-edition-server"
+install -m 0755 "$REPO/bin/omarchy-dev-check-server-packages" "$MNT/usr/share/omarchy/bin/omarchy-dev-check-server-packages"
+install -m 0755 "$REPO/bin/omarchy-server-status" "$MNT/usr/share/omarchy/bin/omarchy-server-status"
+install -m 0755 "$REPO/bin/omarchy-worktree" "$MNT/usr/share/omarchy/bin/omarchy-worktree"
+ln -sf /usr/share/omarchy/bin/omarchy-edition "$MNT/usr/bin/omarchy-edition"
+ln -sf /usr/share/omarchy/bin/omarchy-edition-server "$MNT/usr/bin/omarchy-edition-server"
+ln -sf /usr/share/omarchy/bin/omarchy-server-status "$MNT/usr/bin/omarchy-server-status"
+ln -sf /usr/share/omarchy/bin/omarchy-worktree "$MNT/usr/bin/omarchy-worktree"
+
+install -m 0755 "$REPO/lib/split-lock-reap" "$MNT/usr/share/omarchy/lib/split-lock-reap"
+for lf in verify-pkg-sig alpm-plan omarchy-server-calc-limits egress-caddy-run ssh-login-wrapper update-boot-check; do
+  install -m 0755 "$REPO/lib/server/$lf" "$MNT/usr/share/omarchy/lib/server/$lf"
+done
+install -m 0755 "$REPO/lib/server/omarchy-sandbox-run.sh" "$MNT/usr/share/omarchy/lib/server/omarchy-sandbox-run.sh"
+if [[ -x "$MNT/usr/bin/gcc" ]]; then
+  cp "$REPO/lib/server/omarchy-sandbox-run.c" "$MNT/var/tmp/omarchy-sandbox-run.c"
+  arch-chroot "$MNT" gcc -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+    /var/tmp/omarchy-sandbox-run.c -o /usr/share/omarchy/lib/server/omarchy-sandbox-run
+  rm -f "$MNT/var/tmp/omarchy-sandbox-run.c"
+else
+  gcc -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+    "$REPO/lib/server/omarchy-sandbox-run.c" -o "$MNT/usr/share/omarchy/lib/server/omarchy-sandbox-run"
+fi
+chmod 0755 "$MNT/usr/share/omarchy/lib/server/omarchy-sandbox-run"
+
+install -m 0755 "$REPO/boot/sync-device-lockdown" "$MNT/usr/lib/omarchy/server/sync-device-lockdown"
+install -m 0644 "$REPO/initcpio/install/omarchy-device-lockdown" "$MNT/usr/lib/initcpio/install/omarchy-device-lockdown"
+install -m 0644 "$REPO/initcpio/install/omarchy-server-slim" "$MNT/usr/lib/initcpio/install/omarchy-server-slim"
+
+cp -a "$REPO/install/"* "$MNT/usr/share/omarchy/install/"
+install -m 0644 "$REPO/default/sysusers.d/omarchy-server.conf" "$MNT/etc/sysusers.d/omarchy-server.conf"
+install -m 0644 "$REPO/default/tmpfiles.d/omarchy-server.conf" "$MNT/etc/tmpfiles.d/omarchy-server.conf"
+install -m 0644 "$REPO/default/udev/90-omarchy-server-devices.rules" "$MNT/etc/udev/rules.d/90-omarchy-server-devices.rules"
+install -m 0644 "$REPO/default/udev/91-omarchy-server-io.rules" "$MNT/etc/udev/rules.d/91-omarchy-server-io.rules"
+install -m 0644 "$REPO/default/modprobe.d/90-omarchy-server-headless.conf" "$MNT/etc/modprobe.d/90-omarchy-server-headless.conf"
+install -m 0644 "$REPO/default/journald.conf.d/10-omarchy-server.conf" "$MNT/etc/systemd/journald.conf.d/10-omarchy-server.conf"
+install -m 0644 "$REPO/default/sysctl.d/99-omarchy-server.conf" "$MNT/etc/sysctl.d/99-omarchy-server.conf"
+install -m 0644 "$REPO/default/security/limits.d/99-omarchy-server.conf" "$MNT/etc/security/limits.d/99-omarchy-server.conf"
+install -m 0644 "$REPO/default/git/gitconfig" "$MNT/etc/gitconfig"
+install -m 0644 "$REPO/default/network/20-wired.network" "$MNT/etc/systemd/network/20-wired.network"
+install -m 0644 "$REPO/etc/profile.d/omarchy-server-greet.sh" "$MNT/etc/profile.d/omarchy-server-greet.sh"
+install -m 0644 "$REPO/default/server/Caddyfile.egress" "$MNT/etc/omarchy-egress/Caddyfile"
+install -m 0644 "$REPO/default/server/Caddyfile.worker" "$MNT/etc/omarchy-egress/Caddyfile.worker"
+
+for uf in "$REPO/default/systemd/system/"*; do
+  install -m 0644 "$uf" "$MNT/etc/systemd/system/$(basename "$uf")"
+done
+
+cat > "$MNT/etc/omarchy-egress/worker.env" <<EOF
+OMARCHY_EGRESS_ALLOW_INSECURE_HTTP=1
+OMARCHY_EGRESS_REMOTE_AI_URL=${REMOTE_AI_URL}
+EOF
+chmod 0644 "$MNT/etc/omarchy-egress/worker.env"
+
+install -m 0644 "$REPO/default/systemd/zram-generator.conf" "$MNT/etc/systemd/zram-generator.conf"
+
+cat > "$MNT/etc/docker/daemon.json" <<'EOF'
+{
+  "data-root": "/data/docker",
+  "storage-driver": "overlay2",
+  "default-runtime": "crun",
+  "runtimes": {
+    "crun": { "path": "/usr/bin/crun" }
+  },
+  "userland-proxy": false,
+  "log-driver": "local",
+  "log-opts": { "max-size": "10m", "max-file": "3" },
+  "exec-opts": ["native.cgroupdriver=cgroupfs"],
+  "features": { "containerd-snapshotter": false }
+}
+EOF
+chmod 0644 "$MNT/etc/docker/daemon.json"
+
+arch-chroot "$MNT" bash -c "containerd config default" | python3 -c '
+import re, subprocess, sys
+txt = sys.stdin.read().replace("/var/lib/containerd", "/data/containerd", 1)
+unused = [
+    "io.containerd.grpc.v1.cri",
+    "io.containerd.cri.v1.images",
+    "io.containerd.cri.v1.runtime",
+    "io.containerd.snapshotter.v1.btrfs",
+    "io.containerd.snapshotter.v1.blockfile",
+    "io.containerd.snapshotter.v1.erofs",
+    "io.containerd.snapshotter.v1.native",
+]
+txt = re.sub(r"^disabled_plugins\s*=\s*\[.*?\]", "disabled_plugins = " + repr(unused), txt, count=1, flags=re.M)
+sys.stdout.write(txt)
+' > "$MNT/etc/containerd/config.toml"
+chmod 0644 "$MNT/etc/containerd/config.toml"
+
+cat > "$MNT/etc/systemd/system/docker.service.d/10-omarchy-data.conf" <<'EOF'
+[Unit]
+RequiresMountsFor=/data
+EOF
+
+install -m 0644 "$REPO/default/ssh/05-omarchy-server-fast.conf" "$MNT/etc/ssh/sshd_config.d/05-omarchy-server-fast.conf"
+install -m 0644 "$REPO/default/ssh/90-omarchy-server.conf" "$MNT/etc/ssh/sshd_config.d/90-omarchy-server.conf"
+install -m 0644 "$REPO/default/pam.d/sshd-server" "$MNT/etc/pam.d/sshd"
+
+cat > "$MNT/etc/sudoers.d/10-wheel" <<'EOF'
+%wheel ALL=(ALL:ALL) ALL
+EOF
+chmod 0440 "$MNT/etc/sudoers.d/10-wheel"
+
+printf '%s\n' "$HOSTNAME_VAL" > "$MNT/etc/hostname"
+cat > "$MNT/etc/hosts" <<EOF
+127.0.0.1 localhost
+::1       localhost
+127.0.1.1 ${HOSTNAME_VAL}.localdomain ${HOSTNAME_VAL}
+EOF
+ln -sf ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
+
+# Filter out any host swapfile/zram entries picked up from builder /proc/swaps & keep passno=0 + noatime on /boot and /data
+genfstab -U "$MNT" | awk '!/^(\/swap\/|\/dev\/zram)/' | python3 -c '
+import re, sys
+for ln in sys.stdin:
+    parts = ln.split()
+    if len(parts) >= 6 and parts[1] == "/boot" and parts[2] == "vfat":
+        parts[3] = "rw,nofail,noatime,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,shortname=mixed,utf8,errors=remount-ro"
+        parts[5] = "0"
+        print("\t".join(parts))
+    elif len(parts) >= 6 and parts[1] == "/data" and parts[2] == "ext4":
+        parts[3] = "rw,noatime,commit=60,data=ordered"
+        parts[5] = "0"
+        print("\t".join(parts))
+    else:
+        print(ln.rstrip("\n"))
+' > "$MNT/etc/fstab"
+
+echo "=== [5/7] Creating users, /data hierarchy, & slice limits ==="
+systemd-sysusers --root="$MNT"
+
+arch-chroot "$MNT" bash -s <<'CHROOT_USERS'
+set -euo pipefail
+ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+echo "en_US.UTF-8 UTF-8" > /etc/locale.gen
+locale-gen >/dev/null
+echo "LANG=en_US.UTF-8" > /etc/locale.conf
+echo "KEYMAP=us" > /etc/vconsole.conf
+
+if ! id owner >/dev/null 2>&1; then
+  useradd -m -u 1000 -s /bin/bash -G wheel,omarchy-ai-ops,omarchy-agent-acct owner
+fi
+mkdir -p /data/{models,local-ai,docker,containerd,agent-accounts,workspaces,cache}
+chown owner:omarchy-agent-acct /data/agent-accounts
+chmod 0700 /data/agent-accounts
+chown owner:owner /data/workspaces
+chmod 0755 /data/workspaces
+mkdir -p /home/owner/.local/state/omarchy/agents /home/owner/.ssh
+chattr +C /home/owner
+ln -sfn /data/agent-accounts /home/owner/.local/state/omarchy/agents/accounts
+chmod 0700 /home/owner/.ssh
+chown -R owner:owner /home/owner/.local /home/owner/.ssh
+touch /var/lib/systemd/linger/owner
+CHROOT_USERS
+
+# Configure owner credentials (hashed password if provided, otherwise SSH-key-only) & authorized_keys
+if [[ -n $OWNER_PW_FILE && -r $OWNER_PW_FILE ]]; then
+  PW_HASH=$(openssl passwd -6 -stdin < "$OWNER_PW_FILE")
+  printf 'owner:%s\n' "$PW_HASH" | chpasswd --root "$MNT" -e
+else
+  arch-chroot "$MNT" passwd -l owner >/dev/null
+fi
+{
+  [[ -r $AUTH_KEYS_SRC ]] && cat "$AUTH_KEYS_SRC"
+  [[ -n $EXTRA_PUB_SRC && -r $EXTRA_PUB_SRC ]] && cat "$EXTRA_PUB_SRC"
+} | awk '!seen[$0]++' > "$MNT/home/owner/.ssh/authorized_keys"
+arch-chroot "$MNT" chown 1000:1000 /home/owner/.ssh/authorized_keys
+chmod 0600 "$MNT/home/owner/.ssh/authorized_keys"
+
+# Apply co-host cgroup v2 slice limits inside image
+arch-chroot "$MNT" /usr/share/omarchy/lib/server/omarchy-server-calc-limits \
+  --roles server-base,inference,agent-worker --apply --json
+
+echo "=== [6/7] Running sync-device-lockdown & building direct unsigned UKI ==="
+arch-chroot "$MNT" /usr/lib/omarchy/server/sync-device-lockdown --require-vendor
+arch-chroot "$MNT" /usr/lib/omarchy/server/sync-device-lockdown --validate-only --require-tmpfiles
+
+KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | head -n1)
+[[ -n $KVER ]] || { echo "Missing kernel under /usr/lib/modules" >&2; exit 1; }
+echo "Kernel version: $KVER"
+
+cat > "$MNT/etc/mkinitcpio.conf.d/99-omarchy-server.conf" <<'EOF'
+MODULES=(btrfs virtio_scsi virtio_pci)
+BINARIES=()
+FILES=()
+HOOKS=(base udev autodetect modconf block filesystems omarchy-device-lockdown omarchy-server-slim)
+COMPRESSION="lz4"
+COMPRESSION_OPTIONS=(-1)
+EOF
+
+printf 'root=PARTUUID=%s zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs clocksource=kvm-clock quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog console=tty0 console=ttyS0,115200\n' "$PART2_UUID" > "$MNT/etc/kernel/cmdline"
+
+cat > "$MNT/etc/mkinitcpio.d/linux-omarchy.preset" <<EOF
+ALL_kver="/usr/lib/modules/${KVER}/vmlinuz"
+PRESETS=('default')
+default_uki="/boot/EFI/BOOT/BOOTX64.EFI"
+default_options="--cmdline /etc/kernel/cmdline"
+EOF
+
+# Remove any stray Limine/fallback initramfs images or limine.conf so ESP holds clean direct UKI
+rm -rf "$MNT/boot/"initramfs-*.img "$MNT/boot/"vmlinuz-* "$MNT/boot/limine.conf"* "$MNT/boot/EFI/Linux" "$MNT/boot/EFI/limine" 2>/dev/null || true
+mkdir -p "$MNT/boot/EFI/BOOT"
+arch-chroot "$MNT" /usr/bin/mkinitcpio -P
+
+echo "Verifying initramfs lockdown artifacts inside BOOTX64.EFI..."
+lsinitcpio -l --cpio "$MNT/boot/EFI/BOOT/BOOTX64.EFI" | grep -E 'etc/udev/rules\.d/50-udev-default\.rules|etc/udev/rules\.d/90-omarchy-server-devices\.rules'
+
+arch-chroot "$MNT" systemctl set-default multi-user.target
+arch-chroot "$MNT" systemctl enable \
+  systemd-networkd.service \
+  systemd-resolved.service \
+  sshd.service \
+  qemu-guest-agent.service \
+  docker.socket \
+  systemd-oomd.service \
+  fstrim.timer \
+  omarchy-egress-caddy.service \
+  omarchy-split-lock-reap.service \
+  omarchy-update-boot-check.service
+arch-chroot "$MNT" systemctl disable getty@tty1.service 2>/dev/null || true
+arch-chroot "$MNT" systemctl mask \
+  systemd-boot-random-seed.service \
+  systemd-vconsole-setup.service \
+  systemd-binfmt.service 2>/dev/null || true
+
+# Trim target pacman cache (pacstrap -c kept cache on host, ensure image var/cache empty)
+rm -rf "$MNT/var/cache/pacman/pkg/"*
+
+echo "=== [7/7] Unmounting and converting to compressed qcow2 ==="
+sync
+umount -R "$MNT"
+losetup -d "$LOOP_DEV"
+LOOP_DEV=""
+
+qemu-img convert -f raw -O qcow2 -c "$RAW_IMG" "$QCOW_IMG"
+rm -f "$RAW_IMG"
+if [[ -n ${SUDO_USER:-} ]]; then
+  chown "${SUDO_USER}:$(id -gn "$SUDO_USER")" "$QCOW_IMG"
+fi
+ls -lh "$QCOW_IMG"
+echo "BUILD COMPLETE: $QCOW_IMG"

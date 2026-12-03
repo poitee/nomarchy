@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.qcow2
+*.raw
+*.img
+.env
+.env.*
+
+# Local homelab deployment, benchmarking, and fleet migration files
+scripts/pve-deploy-vm.py
+scripts/provision-nomarchy-lane.sh
+scripts/benchmark-vs-omarchy.py
+scripts/hillclimb-bench.py
+scripts/agentic-bench.py
+docs/NOMARCHY-FLEET-MIGRATION.md
+docs/PVE-BENCHMARK-REPORT.md
+docs/ARENA-SYNTHESIS.md
+docs/HILLCLIMB-LOG.tsv
+docs/AGENTIC-HILLCLIMB-LOG.tsv

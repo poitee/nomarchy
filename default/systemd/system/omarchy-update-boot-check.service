@@ -1,0 +1,15 @@
+# /usr/lib/systemd/system/omarchy-update-boot-check.service (enabled across all server profiles)
+[Unit]
+Description=Omarchy Post-Boot Maintenance State Reconciliation and Device Lockdown Audit
+RequiresMountsFor=/var/lib/omarchy/state
+After=local-fs.target var-lib-omarchy-state.mount systemd-tmpfiles-setup-dev.service systemd-tmpfiles-setup.service systemd-udev-trigger.service
+Before=omarchy-ai-ctl.service omarchy-ai-boot-restore.service omarchy-agent-controller.service sshd.service omarchy-server-update.timer omarchy-server-reboot-idle.timer multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+TimeoutStartSec=60s
+ExecStart=/usr/share/omarchy/lib/server/update-boot-check
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,40 @@
+# /etc/omarchy-egress/Caddyfile.worker (runnable remote worker variant launched by egress-caddy-run)
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+http:// {
+	bind unix//run/omarchy-egress/gateway.sock|0660
+	log {
+		output file /var/log/omarchy-egress/caddy.log
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>X-Api-Key delete
+			}
+		}
+	}
+	@deployment path_regexp ^/d/[^/]+/v1/
+	handle @deployment {
+		request_header -Authorization
+		request_header -x-api-key
+		reverse_proxy {$OMARCHY_EGRESS_REMOTE_AI_URL} {
+			header_up Authorization "Bearer {$OMARCHY_EGRESS_REMOTE_WORKER_TOKEN}"
+			header_up Host {upstream_hostport}
+		}
+	}
+	handle /v1/* {
+		request_header -Authorization
+		request_header -x-api-key
+		reverse_proxy {$OMARCHY_EGRESS_REMOTE_AI_URL} {
+			header_up Authorization "Bearer {$OMARCHY_EGRESS_REMOTE_WORKER_TOKEN}"
+			header_up Host {upstream_hostport}
+		}
+	}
+	handle {
+		respond "forbidden" 403
+	}
+}

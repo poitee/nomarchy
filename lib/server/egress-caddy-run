@@ -1,0 +1,36 @@
+#!/bin/bash
+# omarchy:summary=Dual-mode Caddy egress gateway launcher (local router vs remote worker)
+# omarchy:edition=server
+
+set -euo pipefail
+
+if [[ -f /etc/omarchy-egress/worker.env ]]; then
+  url="${OMARCHY_EGRESS_REMOTE_AI_URL:-}"
+  if [[ -z $url ]]; then
+    echo "E_EGRESS_NO_REMOTE_URL: worker.env active without OMARCHY_EGRESS_REMOTE_AI_URL" >&2
+    exit 78
+  fi
+  if [[ ${OMARCHY_EGRESS_ALLOW_INSECURE_HTTP:-0} != "1" && $url != https://* ]]; then
+    echo "E_EGRESS_INSECURE_URL: OMARCHY_EGRESS_REMOTE_AI_URL must be https://" >&2
+    exit 78
+  fi
+  cred_file="${CREDENTIALS_DIRECTORY:-}/omarchy.egress.remote_worker_token"
+  if [[ -n ${OMARCHY_EGRESS_REMOTE_WORKER_TOKEN:-} ]]; then
+    tok="$OMARCHY_EGRESS_REMOTE_WORKER_TOKEN"
+  elif [[ -r $cred_file ]]; then
+    tok=$(tr -d '\r\n' < "$cred_file")
+  elif [[ ${OMARCHY_EGRESS_ALLOW_INSECURE_HTTP:-0} == "1" ]]; then
+    tok="omarchy-lan-bench"
+  else
+    echo "E_EGRESS_NO_WORKER_TOKEN: missing LoadCredentialEncrypted=omarchy.egress.remote_worker_token" >&2
+    exit 78
+  fi
+  export OMARCHY_EGRESS_REMOTE_AI_URL="$url"
+  export OMARCHY_EGRESS_REMOTE_WORKER_TOKEN="$tok"
+  cfg="/etc/omarchy-egress/Caddyfile.worker"
+else
+  cfg="/etc/omarchy-egress/Caddyfile"
+fi
+
+/usr/bin/caddy validate --config "$cfg" >/dev/null
+exec /usr/bin/caddy run --config "$cfg"

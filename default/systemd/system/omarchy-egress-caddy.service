@@ -1,0 +1,25 @@
+[Unit]
+Description=Omarchy Zero-Trust Egress Caddy Broker
+After=network-online.target systemd-tmpfiles-setup.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=omarchy-broker
+Group=omarchy-egress
+RuntimeDirectory=omarchy-egress
+RuntimeDirectoryMode=0755
+StateDirectory=omarchy-egress
+StateDirectoryMode=0750
+LogsDirectory=omarchy-egress
+LogsDirectoryMode=0750
+Environment=HOME=/var/lib/omarchy-egress
+Environment=XDG_DATA_HOME=/var/lib/omarchy-egress
+Environment=XDG_CONFIG_HOME=/var/lib/omarchy-egress
+EnvironmentFile=-/etc/omarchy-egress/worker.env
+ExecStart=/usr/share/omarchy/lib/server/egress-caddy-run
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

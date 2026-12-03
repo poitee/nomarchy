@@ -1,0 +1,22 @@
+# Ablation-verified system Git configuration for fast multi-worktree agentic workflows
+
+[checkout]
+	workers = 0
+	thresholdForParallelism = 50
+
+[core]
+	preloadIndex = true
+	untrackedCache = true
+	fsyncMethod = batch
+	commitGraph = true
+	looseCompression = 1
+	fsmonitor = true
+
+[index]
+	skipHash = true
+
+[fetch]
+	writeCommitGraph = true
+
+[commitGraph]
+	generationVersion = 2

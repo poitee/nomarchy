@@ -1,0 +1,42 @@
+#!/bin/bash
+# omarchy:summary=Boot-time maintenance state reconciliation and live device lockdown audit
+# omarchy:edition=server
+
+set -euo pipefail
+
+mkdir -p /run/omarchy /var/lib/omarchy/state/maintenance
+chmod 0755 /run/omarchy
+
+boot_id=$(tr -d '\n' < /proc/sys/kernel/random/boot_id)
+state_file="/var/lib/omarchy/state/maintenance/state.json"
+
+if [[ ! -f $state_file ]]; then
+  tmp_s=$(mktemp /var/lib/omarchy/state/maintenance/state.XXXXXX)
+  printf '{"schema":"maintenance/1","state":"normal","reboot_required":false,"reboot_policy":"defer","boot_id":"%s"}\n' "$boot_id" > "$tmp_s"
+  chmod 0644 "$tmp_s"
+  mv -f "$tmp_s" "$state_file"
+fi
+
+if [[ -S /run/udev/control ]]; then
+  need_settle=0
+  if [[ ! -e /dev/kvm ]]; then
+    need_settle=1
+  else
+    for dev in /dev/kvm /dev/vhost-net /dev/vhost-vsock /dev/vsock; do
+      if [[ -e $dev ]] && [[ $(stat -c '%a' "$dev" 2>/dev/null || echo "") != "660" ]]; then
+        need_settle=1
+        break
+      fi
+    done
+  fi
+  if (( need_settle == 1 )); then
+    /usr/bin/udevadm settle --timeout=15 || exit $?
+  fi
+fi
+
+/usr/lib/omarchy/server/sync-device-lockdown --validate-only --require-tmpfiles --audit-live-nodes
+
+tmp_r=$(mktemp /run/omarchy/boot-check-reconciled.XXXXXX)
+printf '%s\n' "$boot_id" > "$tmp_r"
+chmod 0644 "$tmp_r"
+mv -f "$tmp_r" /run/omarchy/boot-check-reconciled

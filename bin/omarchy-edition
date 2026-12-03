@@ -1,0 +1,67 @@
+#!/bin/bash
+# omarchy:summary=Validate and print the active Omarchy edition
+# omarchy:edition=common
+# omarchy:args=[--json]
+
+set -euo pipefail
+
+if (( EUID == 0 )); then
+  marker="/etc/omarchy-edition"
+  skip_stat=0
+else
+  marker="${OMARCHY_EDITION_FILE:-/etc/omarchy-edition}"
+  skip_stat="${OMARCHY_EDITION_SKIP_STAT:-0}"
+fi
+
+json_mode=0
+[[ ${1:-} == "--json" ]] && json_mode=1
+
+emit() {
+  local edition="$1" source="$2"
+  if (( json_mode == 1 )); then
+    jq -nc --arg schema "edition/1" --arg edition "$edition" --arg source "$source" --arg path "$marker" \
+      '{schema:$schema, edition:$edition, source:$source, marker_path:$path}'
+  else
+    printf '%s\n' "$edition"
+  fi
+}
+
+if [[ -L $marker ]]; then
+  echo "Error: $marker must not be a symlink" >&2
+  exit 2
+fi
+
+if [[ -e $marker ]]; then
+  [[ -f $marker ]] || { echo "Error: $marker must be a regular file" >&2; exit 2; }
+  if [[ $skip_stat != "1" ]]; then
+    meta=$(stat -c '%u:%g:%a' -- "$marker" 2>/dev/null) || exit 2
+    [[ $meta == "0:0:644" ]] || { echo "Error: $marker invalid owner/mode ($meta)" >&2; exit 2; }
+  fi
+  byte_count=$(stat -c '%s' -- "$marker" 2>/dev/null) || { echo "Error: cannot stat $marker" >&2; exit 2; }
+  if (( byte_count != 7 && byte_count != 8 )); then
+    echo "Error: $marker must contain single-line 'desktop' or 'server'" >&2
+    exit 2
+  fi
+  line_count=$(wc -l <"$marker" 2>/dev/null) || { echo "Error: cannot read $marker" >&2; exit 2; }
+  content=$(tr -d '\0' <"$marker" 2>/dev/null) || { echo "Error: cannot read $marker" >&2; exit 2; }
+  if (( line_count != 1 )) || ! {
+    { [[ $content == "server" ]] && (( byte_count == 7 )); } ||
+    { [[ $content == "desktop" ]] && (( byte_count == 8 )); }
+  }; then
+    echo "Error: $marker must contain single-line 'desktop' or 'server'" >&2
+    exit 2
+  fi
+  emit "$content" "marker"
+  exit 0
+fi
+
+# Strict legacy proof: pre-split omarchy (< 4.6.0) only, never transitional >= 4.6.0
+if omarchy_ver=$(pacman -Q omarchy 2>/dev/null | awk '{print $2}') &&
+  (( $(vercmp "$omarchy_ver" 4.6.0) < 0 )) &&
+  [[ $(pacman -Qoq /usr/share/omarchy/bin/omarchy 2>/dev/null || true) == "omarchy" ]]; then
+  emit "desktop" "legacy-proof"
+  exit 0
+fi
+
+echo "Error: missing $marker and no pre-split 4.5 desktop proof found" >&2
+exit 2

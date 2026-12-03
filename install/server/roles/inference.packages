@@ -1,0 +1,9 @@
+# Role: inference (GPU/unified-RAM node >= 24 GiB RAM)
+docker
+docker-buildx
+docker-compose
+ufw-docker
+caddy
+linux-omarchy-headers
+nvtop
+amdgpu_top

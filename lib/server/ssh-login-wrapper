@@ -1,0 +1,32 @@
+#!/bin/bash
+# omarchy:summary=OpenSSH ForceCommand wrapper keeping scp/sftp/rsync/hc/exec byte-clean while arming TTY greeting
+# omarchy:edition=server
+
+set -euo pipefail
+
+export HC_SOCKET="/run/omarchy-hc/herdr-core/default.sock"
+export HERDR_NO_AUTOSTART=1
+export HERDR_PACKAGE_MANAGED=1
+
+user_shell="${SHELL:-/bin/bash}"
+[[ -x $user_shell ]] || user_shell="/bin/bash"
+
+if [[ -n ${SSH_ORIGINAL_COMMAND:-} ]]; then
+  case "$SSH_ORIGINAL_COMMAND" in
+    "hc server restart"|"hc server stop"|"hc server start")
+      action="${SSH_ORIGINAL_COMMAND##* }"
+      exec systemctl "$action" omarchy-hc-owner.service
+      ;;
+    "hc update"|"hc update "*)
+      echo "E_HC_PACKAGE_MANAGED: manage herdr-core via pacman / omarchy-update" >&2
+      exit 1
+      ;;
+  esac
+  exec "$user_shell" -c "$SSH_ORIGINAL_COMMAND"
+fi
+
+if [[ -t 0 && -t 1 ]]; then
+  export OMARCHY_SSH_SHELL=1
+fi
+
+exec "$user_shell" -l

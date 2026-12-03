@@ -1,0 +1,34 @@
+# /etc/omarchy-egress/Caddyfile (local inference + router mode)
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+http:// {
+	bind unix//run/omarchy-egress/gateway.sock|0660
+	log {
+		output file /var/log/omarchy-egress/caddy.log
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>X-Api-Key delete
+			}
+		}
+	}
+	@deployment path_regexp ^/d/[^/]+/v1/
+	handle @deployment {
+		request_header -Authorization
+		request_header -x-api-key
+		reverse_proxy unix//run/omarchy-ai-router/egress.sock
+	}
+	handle /v1/* {
+		request_header -Authorization
+		request_header -x-api-key
+		reverse_proxy unix//run/omarchy-ai-router/egress.sock
+	}
+	handle {
+		respond "forbidden" 403
+	}
+}

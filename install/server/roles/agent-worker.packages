@@ -1,0 +1,13 @@
+# Role: agent-worker (Sandboxed agent compute node; zero Docker)
+herdr-core
+podman
+crun
+krun
+libkrun
+libkrunfw
+passt
+bubblewrap
+nftables
+caddy
+tinyproxy
+socat

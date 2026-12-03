@@ -1,0 +1,8 @@
+# /etc/udev/rules.d/90-omarchy-server-devices.rules (dynamic-uevent defense-in-depth; intentionally omits static_node= so udev_rules_apply_static_dev_perms() runs only the single 0660 assignment from shadowed 50-udev-default.rules)
+KERNEL=="kvm",         GROUP="kvm",    MODE="0660"
+KERNEL=="vhost-net",   GROUP="kvm",    MODE="0660"
+KERNEL=="vhost-vsock", GROUP="kvm",    MODE="0660"
+KERNEL=="vsock",       GROUP="kvm",    MODE="0660"
+SUBSYSTEM=="drm", KERNEL=="renderD*", GROUP="render", MODE="0660"
+SUBSYSTEM=="kfd",                     GROUP="render", MODE="0660"
+SUBSYSTEM=="accel",                   GROUP="render", MODE="0660"
