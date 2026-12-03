@@ -36,6 +36,37 @@ fi
 
 /usr/lib/omarchy/server/sync-device-lockdown --validate-only --require-tmpfiles --audit-live-nodes
 
+calc_limits="/usr/share/omarchy/lib/server/omarchy-server-calc-limits"
+if [[ -x $calc_limits ]]; then
+  roles="server-base,agent-worker"
+  if [[ -r /etc/omarchy-server-roles ]]; then
+    roles_raw=$(tr -d ' \t\r\n' < /etc/omarchy-server-roles)
+    [[ -n $roles_raw ]] && roles="$roles_raw"
+  fi
+  mem_kib=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
+  mem_gib=$(( (${mem_kib:-0} + 524288) / 1048576 ))
+  (( mem_gib < 1 )) && mem_gib=1
+  cpus=$(nproc 2>/dev/null || echo 1)
+  eff_roles="$roles"
+  if (( mem_gib < 20 )) && [[ ",${eff_roles}," == *",inference,"* && ",${eff_roles}," == *",agent-worker,"* ]]; then
+    eff_roles="server-base,agent-worker"
+  fi
+  topo_file="/var/lib/omarchy/state/limits-topology"
+  topo_now="${mem_kib}:${cpus}:${eff_roles}"
+  topo_prev=""
+  [[ -r $topo_file ]] && topo_prev=$(tr -d '\r\n' < "$topo_file")
+  if [[ $topo_now != "$topo_prev" ]]; then
+    "$calc_limits" --roles "$eff_roles" --apply >/dev/null
+    if [[ -d /run/systemd/system ]]; then
+      systemctl daemon-reload
+    fi
+    tmp_t=$(mktemp /var/lib/omarchy/state/limits-topology.XXXXXX)
+    printf '%s\n' "$topo_now" > "$tmp_t"
+    chmod 0644 "$tmp_t"
+    mv -f "$tmp_t" "$topo_file"
+  fi
+fi
+
 tmp_r=$(mktemp /run/omarchy/boot-check-reconciled.XXXXXX)
 printf '%s\n' "$boot_id" > "$tmp_r"
 chmod 0644 "$tmp_r"

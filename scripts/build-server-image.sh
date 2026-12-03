@@ -355,9 +355,21 @@ chmod 0644 "$MNT/etc/issue"
 arch-chroot "$MNT" chown 1000:1000 /home/owner/.ssh/authorized_keys
 chmod 0600 "$MNT/home/owner/.ssh/authorized_keys"
 
-# Apply co-host cgroup v2 slice limits inside image
+# Apply cgroup v2 slice limits inside image (auto-recalculated on boot when host topology changes)
+BUILD_MEM_KIB=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
+BUILD_MEM_GIB=$(( (${BUILD_MEM_KIB:-0} + 524288) / 1048576 ))
+LIMIT_ROLES="${OMARCHY_LIMIT_ROLES:-}"
+if [[ -z $LIMIT_ROLES ]]; then
+  if [[ $GENERIC_IMAGE == 1 ]] || (( BUILD_MEM_GIB < 20 )); then
+    LIMIT_ROLES="server-base,agent-worker"
+  else
+    LIMIT_ROLES="server-base,inference,agent-worker"
+  fi
+fi
+printf '%s\n' "$LIMIT_ROLES" > "$MNT/etc/omarchy-server-roles"
+chmod 0644 "$MNT/etc/omarchy-server-roles"
 arch-chroot "$MNT" /usr/share/omarchy/lib/server/omarchy-server-calc-limits \
-  --roles server-base,inference,agent-worker --apply --json
+  --roles "$LIMIT_ROLES" --apply --json
 
 echo "=== [6/7] Running sync-device-lockdown & building direct unsigned UKI ==="
 arch-chroot "$MNT" /usr/lib/omarchy/server/sync-device-lockdown --require-vendor
@@ -368,7 +380,7 @@ KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n
 echo "Kernel version: $KVER"
 
 cat > "$MNT/etc/mkinitcpio.conf.d/99-omarchy-server.conf" <<'EOF'
-MODULES=(btrfs virtio_scsi virtio_pci)
+MODULES=(btrfs sd_mod virtio_blk virtio_scsi virtio_pci nvme)
 BINARIES=()
 FILES=()
 HOOKS=(base udev autodetect modconf block filesystems omarchy-device-lockdown omarchy-server-slim)

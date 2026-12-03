@@ -138,7 +138,7 @@ omarchy-server-status --json
 sudo /usr/lib/omarchy/server/sync-device-lockdown --validate-only --require-tmpfiles --audit-live-nodes
 systemctl --failed
 
-# 3. Recompute cgroup v2 slice limits after changing VM vCPU/RAM
+# 3. Cgroup v2 slice limits auto-recalculate on boot when VM RAM/vCPU or /etc/omarchy-server-roles changes; recompute live without rebooting via:
 sudo /usr/share/omarchy/lib/server/omarchy-server-calc-limits --roles server-base,agent-worker --apply
 sudo systemctl daemon-reload
 

@@ -14,6 +14,7 @@ OWNER_PW_FILE=""
 REMOTE_AI_URL="http://127.0.0.1:18400"
 ALLOW_SSH_PASSWORD=0
 GENERIC_MODE=0
+LIMIT_ROLES="${OMARCHY_LIMIT_ROLES:-}"
 INTERACTIVE=0
 ASSUME_YES=0
 MNT=""
@@ -37,6 +38,7 @@ Options:
   --owner-pw-file <path>   Password file hashed for admin login & sudo
   --allow-ssh-password     Allow SSH password authentication (default: key-only SSH)
   --remote-ai-url <url>    Egress worker AI endpoint (default: http://127.0.0.1:18400)
+  --roles <csv>            Cgroup slice roles (default: auto by RAM / --generic)
   --generic                Prepare cloud-init image with uninitialized machine-id
   --yes                    Skip confirmation prompt before wiping --disk
 EOF
@@ -59,6 +61,7 @@ while [[ $# -gt 0 ]]; do
     --owner-pw-file) OWNER_PW_FILE="${2:?missing --owner-pw-file value}"; shift 2 ;;
     --allow-ssh-password) ALLOW_SSH_PASSWORD=1; shift ;;
     --remote-ai-url) REMOTE_AI_URL="${2:?missing --remote-ai-url value}"; shift 2 ;;
+    --roles) LIMIT_ROLES="${2:?missing --roles value}"; shift 2 ;;
     --generic) GENERIC_MODE=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -641,8 +644,19 @@ EOF
 fi
 chmod 0440 "$MNT/etc/sudoers.d/10-wheel"
 
+INSTALL_MEM_KIB=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
+INSTALL_MEM_GIB=$(( (${INSTALL_MEM_KIB:-0} + 524288) / 1048576 ))
+if [[ -z $LIMIT_ROLES ]]; then
+  if [[ $GENERIC_MODE -eq 1 ]] || (( INSTALL_MEM_GIB < 20 )); then
+    LIMIT_ROLES="server-base,agent-worker"
+  else
+    LIMIT_ROLES="server-base,inference,agent-worker"
+  fi
+fi
+printf '%s\n' "$LIMIT_ROLES" > "$MNT/etc/omarchy-server-roles"
+chmod 0644 "$MNT/etc/omarchy-server-roles"
 arch-chroot "$MNT" /usr/share/omarchy/lib/server/omarchy-server-calc-limits \
-  --roles server-base,inference,agent-worker --apply --json
+  --roles "$LIMIT_ROLES" --apply --json
 
 echo "=== [5/6] Device lockdown & direct-UKI initramfs build ==="
 arch-chroot "$MNT" /usr/lib/omarchy/server/sync-device-lockdown --require-vendor
@@ -652,7 +666,7 @@ KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n
 [[ -n $KVER ]] || { echo "Missing kernel under /usr/lib/modules" >&2; exit 1; }
 
 cat > "$MNT/etc/mkinitcpio.conf.d/99-omarchy-server.conf" <<'EOF'
-MODULES=(btrfs virtio_scsi virtio_pci nvme)
+MODULES=(btrfs sd_mod virtio_blk virtio_scsi virtio_pci nvme)
 BINARIES=()
 FILES=()
 HOOKS=(base udev autodetect modconf block filesystems omarchy-device-lockdown omarchy-server-slim)
