@@ -66,6 +66,48 @@ static int add_workspace(const char *raw_path, char workspaces[][PATH_MAX], size
     return 0;
 }
 
+static int try_exe_rel(const char *dir, size_t dir_len, const char *rel, char *out, size_t out_sz) {
+    size_t rel_len = strlen(rel);
+    if (dir_len + rel_len + 1 > out_sz)
+        return -1;
+    memcpy(out, dir, dir_len);
+    memcpy(out + dir_len, rel, rel_len + 1);
+    return access(out, X_OK) == 0 ? 0 : -1;
+}
+
+static void resolve_gateway_script(char *out, size_t out_sz) {
+    static const char installed_sh[] = "/usr/share/omarchy/lib/server/omarchy-sandbox-run.sh";
+    if (access(installed_sh, X_OK) == 0 && sizeof(installed_sh) <= out_sz) {
+        memcpy(out, installed_sh, sizeof(installed_sh));
+        return;
+    }
+
+    char exe_buf[PATH_MAX];
+    ssize_t len = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+    if (len > 0 && (size_t)len < sizeof(exe_buf) - 1) {
+        exe_buf[len] = '\0';
+        const char *slash = strrchr(exe_buf, '/');
+        if (slash) {
+            size_t dir_len = (size_t)(slash - exe_buf);
+            static const char *const rels[] = {
+                "/omarchy-sandbox-run.sh",
+                "/../lib/server/omarchy-sandbox-run.sh",
+                "/lib/server/omarchy-sandbox-run.sh",
+            };
+            for (size_t i = 0; i < sizeof(rels) / sizeof(rels[0]); i++) {
+                if (try_exe_rel(exe_buf, dir_len, rels[i], out, out_sz) == 0)
+                    return;
+            }
+        }
+    }
+
+    if (sizeof(installed_sh) <= out_sz) {
+        memcpy(out, installed_sh, sizeof(installed_sh));
+    } else if (out_sz > 0) {
+        out[0] = '\0';
+    }
+}
+
 static void print_usage(FILE *stream) {
     fprintf(
         stream,
@@ -137,8 +179,10 @@ int main(int argc, char **argv) {
     }
 
     if (strcmp(net_mode, "gateway-only") == 0) {
-        argv[0] = "/usr/share/omarchy/lib/server/omarchy-sandbox-run.sh";
-        execv("/usr/share/omarchy/lib/server/omarchy-sandbox-run.sh", argv);
+        char sh_path[PATH_MAX];
+        resolve_gateway_script(sh_path, sizeof(sh_path));
+        argv[0] = sh_path;
+        execv(sh_path, argv);
         perror("execv omarchy-sandbox-run.sh");
         return 127;
     }

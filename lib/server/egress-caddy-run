@@ -4,26 +4,47 @@
 
 set -euo pipefail
 
+is_loopback_http() {
+  local target="${1:-}"
+  [[ $target =~ ^http://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+)?(/|$) ]]
+}
+
 if [[ -f /etc/omarchy-egress/worker.env ]]; then
   url="${OMARCHY_EGRESS_REMOTE_AI_URL:-}"
   if [[ -z $url ]]; then
     echo "E_EGRESS_NO_REMOTE_URL: worker.env active without OMARCHY_EGRESS_REMOTE_AI_URL" >&2
     exit 78
   fi
-  if [[ ${OMARCHY_EGRESS_ALLOW_INSECURE_HTTP:-0} != "1" && $url != https://* ]]; then
+  allow_insecure="${OMARCHY_EGRESS_ALLOW_INSECURE_HTTP:-0}"
+  allow_non_loopback="${OMARCHY_EGRESS_ALLOW_NON_LOOPBACK_HTTP:-0}"
+  if [[ $url == https://* ]]; then
+    :
+  elif [[ $allow_insecure != "1" ]]; then
     echo "E_EGRESS_INSECURE_URL: OMARCHY_EGRESS_REMOTE_AI_URL must be https://" >&2
     exit 78
+  elif [[ $url == http://* ]]; then
+    if ! is_loopback_http "$url" && [[ $allow_non_loopback != "1" ]]; then
+      echo "E_EGRESS_INSECURE_URL: non-loopback http:// requires https:// or OMARCHY_EGRESS_ALLOW_NON_LOOPBACK_HTTP=1" >&2
+      exit 78
+    fi
+  else
+    echo "E_EGRESS_INSECURE_URL: OMARCHY_EGRESS_REMOTE_AI_URL must be https:// or http://" >&2
+    exit 78
   fi
+  tok=""
   cred_file="${CREDENTIALS_DIRECTORY:-}/omarchy.egress.remote_worker_token"
   if [[ -n ${OMARCHY_EGRESS_REMOTE_WORKER_TOKEN:-} ]]; then
     tok="$OMARCHY_EGRESS_REMOTE_WORKER_TOKEN"
-  elif [[ -r $cred_file ]]; then
+  elif [[ -n ${CREDENTIALS_DIRECTORY:-} && -r $cred_file ]]; then
     tok=$(tr -d '\r\n' < "$cred_file")
-  elif [[ ${OMARCHY_EGRESS_ALLOW_INSECURE_HTTP:-0} == "1" ]]; then
-    tok="omarchy-lan-bench"
-  else
-    echo "E_EGRESS_NO_WORKER_TOKEN: missing LoadCredentialEncrypted=omarchy.egress.remote_worker_token" >&2
-    exit 78
+  fi
+  if [[ -z $tok ]]; then
+    if [[ $allow_insecure == "1" ]] && is_loopback_http "$url"; then
+      tok="omarchy-lan-bench"
+    else
+      echo "E_EGRESS_NO_WORKER_TOKEN: missing LoadCredentialEncrypted=omarchy.egress.remote_worker_token" >&2
+      exit 78
+    fi
   fi
   export OMARCHY_EGRESS_REMOTE_AI_URL="$url"
   export OMARCHY_EGRESS_REMOTE_WORKER_TOKEN="$tok"

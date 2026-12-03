@@ -25,8 +25,26 @@ validate_and_add_workspace() {
   esac
 }
 
+print_usage() {
+  cat <<'EOF'
+Usage: omarchy-sandbox-run [--net none|gateway-only] [--uid user] [--workspace dir]... -- cmd...
+
+Nomarchy Bubblewrap workspace sandbox launcher (masks /data/agent-accounts).
+Options:
+  --net <mode>       none (default, zero-fork C exec) or gateway-only (Caddy UNIX proxy)
+  --uid <user|uid>   Drop privileges to target user/UID (requires root)
+  --workspace <dir>  Read-write bind mount (max 8; allowed prefixes: /data/workspaces/, /home/, /tmp/)
+  --rw <dir>         Alias for --workspace <dir>
+  -h, --help         Show this help and exit
+EOF
+}
+
 while (( $# > 0 )); do
   case "$1" in
+    -h|--help)
+      print_usage
+      exit 0
+      ;;
     --net)
       net_mode="${2:?--net requires none|gateway-only}"
       shift 2
@@ -57,7 +75,7 @@ while (( $# > 0 )); do
   esac
 done
 
-(( $# > 0 )) || { echo "Usage: omarchy-sandbox-run [--net none|gateway-only] [--uid user] [--workspace dir]... -- cmd..." >&2; exit 2; }
+(( $# > 0 )) || { print_usage >&2; exit 2; }
 [[ $net_mode == "none" || $net_mode == "gateway-only" ]] || { echo "E_POLICY_DENIED: unsupported --net=$net_mode" >&2; exit 2; }
 
 bridge_dir=""
