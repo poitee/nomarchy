@@ -62,6 +62,8 @@ run_step "Ensure target directories under /usr/share/omarchy, /usr/share/doc/nom
     /usr/lib/initcpio/install \
     /etc/systemd/system \
     /etc/systemd/system/nftables.service.d \
+    /etc/systemd/system/systemd-networkd-wait-online.service.d \
+    /etc/systemd/network \
     /etc/sysusers.d \
     /etc/tmpfiles.d \
     /etc/udev/rules.d \
@@ -183,6 +185,17 @@ if [[ -f "$REPO/default/systemd/system/nftables.service.d/10-nomarchy.conf" ]]; 
   run_step "Install /etc/systemd/system/nftables.service.d/10-nomarchy.conf" \
     install -m 0644 "$REPO/default/systemd/system/nftables.service.d/10-nomarchy.conf" \
       /etc/systemd/system/nftables.service.d/10-nomarchy.conf
+fi
+if [[ -f "$REPO/default/systemd/system/systemd-networkd-wait-online.service.d/10-nomarchy.conf" ]]; then
+  run_step "Install /etc/systemd/system/systemd-networkd-wait-online.service.d/10-nomarchy.conf" \
+    install -m 0644 "$REPO/default/systemd/system/systemd-networkd-wait-online.service.d/10-nomarchy.conf" \
+      /etc/systemd/system/systemd-networkd-wait-online.service.d/10-nomarchy.conf
+fi
+if [[ ! -e /etc/systemd/network/25-wireless.network && -f "$REPO/default/network/25-wireless.network" ]]; then
+  run_step "Install default /etc/systemd/network/25-wireless.network" \
+    install -m 0644 "$REPO/default/network/25-wireless.network" /etc/systemd/network/25-wireless.network
+elif (( DRY_RUN == 1 )); then
+  echo "[dry-run] Preserve existing /etc/systemd/network/25-wireless.network"
 fi
 if [[ ! -e /etc/omarchy-nftables.conf ]]; then
   run_step "Install default /etc/omarchy-nftables.conf" \

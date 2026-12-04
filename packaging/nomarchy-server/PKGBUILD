@@ -44,6 +44,7 @@ backup=(
   'etc/sysctl.d/99-omarchy-server.conf'
   'etc/systemd/journald.conf.d/10-omarchy-server.conf'
   'etc/systemd/network/20-wired.network'
+  'etc/systemd/network/25-wireless.network'
   'etc/systemd/resolved.conf.d/10-omarchy-server.conf'
   'etc/systemd/zram-generator.conf'
 )
@@ -103,6 +104,7 @@ package() {
     "$pkgdir/etc/omarchy-egress" \
     "$pkgdir/etc/systemd/system" \
     "$pkgdir/etc/systemd/system/nftables.service.d" \
+    "$pkgdir/etc/systemd/system/systemd-networkd-wait-online.service.d" \
     "$pkgdir/etc/systemd/journald.conf.d" \
     "$pkgdir/etc/systemd/resolved.conf.d" \
     "$pkgdir/etc/systemd/network" \
@@ -163,6 +165,7 @@ package() {
   install -m 0644 "$repo/default/security/limits.d/99-omarchy-server.conf" "$pkgdir/etc/security/limits.d/99-omarchy-server.conf"
   install -m 0644 "$repo/default/git/gitconfig" "$pkgdir/etc/gitconfig"
   install -m 0644 "$repo/default/network/20-wired.network" "$pkgdir/etc/systemd/network/20-wired.network"
+  install -m 0644 "$repo/default/network/25-wireless.network" "$pkgdir/etc/systemd/network/25-wireless.network"
   install -m 0644 "$repo/default/systemd/zram-generator.conf" "$pkgdir/etc/systemd/zram-generator.conf"
   install -m 0644 "$repo/default/server/Caddyfile.egress" "$pkgdir/etc/omarchy-egress/Caddyfile"
   install -m 0644 "$repo/default/server/Caddyfile.worker" "$pkgdir/etc/omarchy-egress/Caddyfile.worker"
@@ -176,4 +179,6 @@ package() {
   done
   install -m 0644 "$repo/default/systemd/system/nftables.service.d/10-nomarchy.conf" \
     "$pkgdir/etc/systemd/system/nftables.service.d/10-nomarchy.conf"
+  install -m 0644 "$repo/default/systemd/system/systemd-networkd-wait-online.service.d/10-nomarchy.conf" \
+    "$pkgdir/etc/systemd/system/systemd-networkd-wait-online.service.d/10-nomarchy.conf"
 }

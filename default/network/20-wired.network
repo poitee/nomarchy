@@ -7,3 +7,4 @@ DHCP=ipv4
 [DHCPv4]
 UseDNS=yes
 ClientIdentifier=mac
+RouteMetric=100

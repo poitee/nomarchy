@@ -350,6 +350,7 @@ udevadm settle
   echo "Partition nodes missing after sfdisk on $DISK" >&2
   exit 1
 }
+wipefs -af "$EFI_PART" "$ROOT_PART" "$DATA_PART" >/dev/null 2>&1 || true
 
 mkfs.fat -F32 -n EFI "$EFI_PART" >/dev/null
 mkfs.btrfs -f -L omarchy-root "$ROOT_PART" >/dev/null
@@ -457,6 +458,7 @@ mkdir -p "$MNT/usr/share/omarchy/bin" \
   "$MNT/etc/systemd/journald.conf.d" \
   "$MNT/etc/systemd/resolved.conf.d" \
   "$MNT/etc/systemd/system/nftables.service.d" \
+  "$MNT/etc/systemd/system/systemd-networkd-wait-online.service.d" \
   "$MNT/etc/omarchy-egress" \
   "$MNT/etc/systemd/system/docker.service.d" \
   "$MNT/etc/ssh/sshd_config.d" \
@@ -546,6 +548,9 @@ if [[ $ADMIN_USER != "owner" ]]; then
 fi
 install -m 0644 "$NOMARCHY_SHARE/default/git/gitconfig" "$MNT/etc/gitconfig"
 install -m 0644 "$NOMARCHY_SHARE/default/network/20-wired.network" "$MNT/etc/systemd/network/20-wired.network"
+install -m 0644 "$NOMARCHY_SHARE/default/network/25-wireless.network" "$MNT/etc/systemd/network/25-wireless.network"
+install -m 0644 "$NOMARCHY_SHARE/default/systemd/system/systemd-networkd-wait-online.service.d/10-nomarchy.conf" \
+  "$MNT/etc/systemd/system/systemd-networkd-wait-online.service.d/10-nomarchy.conf"
 install -m 0644 "$NOMARCHY_SHARE/etc/profile.d/omarchy-server-greet.sh" "$MNT/etc/profile.d/omarchy-server-greet.sh"
 install -m 0644 "$NOMARCHY_SHARE/etc/profile.d/omarchy-agent-env.sh" "$MNT/etc/profile.d/omarchy-agent-env.sh"
 install -m 0644 "$NOMARCHY_SHARE/default/server/Caddyfile.egress" "$MNT/etc/omarchy-egress/Caddyfile"
@@ -662,7 +667,11 @@ EOF
 
 echo "=== [4/6] Configuring users, /data hierarchy, and slice limits ==="
 systemd-sysusers --root="$MNT"
-arch-chroot "$MNT" env ADMIN_USER="$ADMIN_USER" TIMEZONE_VAL="$TIMEZONE_VAL" bash -s <<'CHROOT_USERS'
+admin_groups="wheel,kvm,render,video,omarchy-ai-ops,omarchy-agent-acct,omarchy-egress"
+if [[ ",${LIMIT_ROLES}," == *",inference,"* ]]; then
+  admin_groups+=",docker"
+fi
+arch-chroot "$MNT" env ADMIN_USER="$ADMIN_USER" ADMIN_GROUPS="$admin_groups" TIMEZONE_VAL="$TIMEZONE_VAL" bash -s <<'CHROOT_USERS'
 set -euo pipefail
 ln -sf "/usr/share/zoneinfo/${TIMEZONE_VAL}" /etc/localtime
 echo "en_US.UTF-8 UTF-8" > /etc/locale.gen
@@ -671,7 +680,7 @@ echo "LANG=en_US.UTF-8" > /etc/locale.conf
 echo "KEYMAP=us" > /etc/vconsole.conf
 
 if ! id "$ADMIN_USER" >/dev/null 2>&1; then
-  useradd -m -u 1000 -s /bin/bash -G wheel,omarchy-ai-ops,omarchy-agent-acct,omarchy-egress "$ADMIN_USER"
+  useradd -m -u 1000 -s /bin/bash -G "$ADMIN_GROUPS" "$ADMIN_USER"
 fi
 mkdir -p /data/{models,local-ai,docker,containerd,agent-accounts,workspaces} /data/cache/{cargo,uv,npm,go,pip}
 chown "${ADMIN_USER}:omarchy-agent-acct" /data/agent-accounts
@@ -694,9 +703,9 @@ if [[ $GENERIC_MODE -eq 1 ]]; then
   arch-chroot "$MNT" usermod -p '*' "$ADMIN_USER"
   : > "$MNT/home/${ADMIN_USER}/.ssh/authorized_keys"
   rm -f "$MNT/etc/ssh/ssh_host_"*
-  cloud_groups="[wheel, kvm, render, omarchy-ai-ops, omarchy-agent-acct, omarchy-egress]"
+  cloud_groups="[wheel, kvm, render, video, omarchy-ai-ops, omarchy-agent-acct, omarchy-egress]"
   if [[ ",${LIMIT_ROLES}," == *",inference,"* ]]; then
-    cloud_groups="[wheel, kvm, render, docker, omarchy-ai-ops, omarchy-agent-acct, omarchy-egress]"
+    cloud_groups="[wheel, kvm, render, video, docker, omarchy-ai-ops, omarchy-agent-acct, omarchy-egress]"
   fi
   mkdir -p "$MNT/etc/cloud/cloud.cfg.d"
   cat > "$MNT/etc/cloud/cloud.cfg.d/90-nomarchy.cfg" <<EOF
@@ -758,15 +767,27 @@ KVER=$(find "$MNT/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n
 [[ -n $KVER ]] || { echo "Missing kernel under /usr/lib/modules" >&2; exit 1; }
 [[ -f "$MNT/usr/lib/modules/${KVER}/vmlinuz" ]] || { echo "Missing vmlinuz under /usr/lib/modules/${KVER}" >&2; exit 1; }
 
+iwd_configured=0
+if compgen -G "/var/lib/iwd/*.psk" >/dev/null || compgen -G "/var/lib/iwd/*.8021x" >/dev/null || compgen -G "/var/lib/iwd/*.open" >/dev/null; then
+  install -d -m 0700 "$MNT/var/lib/iwd"
+  for wf in /var/lib/iwd/*.psk /var/lib/iwd/*.8021x /var/lib/iwd/*.open; do
+    [[ -f $wf ]] || continue
+    install -m 0600 "$wf" "$MNT/var/lib/iwd/$(basename "$wf")"
+    iwd_configured=1
+  done
+fi
+
 init_mods="btrfs sd_mod virtio_blk virtio_scsi virtio_pci nvme"
+init_hooks="base udev autodetect microcode modconf keyboard block filesystems omarchy-device-lockdown omarchy-server-slim"
 if [[ $GENERIC_MODE -eq 1 ]]; then
   init_mods="${init_mods} sr_mod isofs"
+  init_hooks="base udev microcode autodetect modconf keyboard block filesystems omarchy-device-lockdown omarchy-server-slim"
 fi
 cat > "$MNT/etc/mkinitcpio.conf.d/99-omarchy-server.conf" <<EOF
 MODULES=(${init_mods})
 BINARIES=()
 FILES=()
-HOOKS=(base udev autodetect modconf block filesystems omarchy-device-lockdown omarchy-server-slim)
+HOOKS=(${init_hooks})
 COMPRESSION="zstd"
 COMPRESSION_OPTIONS=(-3)
 EOF
@@ -776,11 +797,15 @@ if command -v systemd-detect-virt >/dev/null 2>&1; then
   virt_type=$(systemd-detect-virt --vm 2>/dev/null || true)
 fi
 clocksource_opt=""
-if [[ $virt_type == "kvm" || $virt_type == "qemu" ]]; then
+console_opt="console=ttyS0,115200 console=tty0"
+if [[ $virt_type == "kvm" ]]; then
   clocksource_opt=" clocksource=kvm-clock"
 fi
-printf 'root=PARTUUID=%s zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs%s overlay.redirect_dir=off overlay.metacopy=off quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog console=tty0 console=ttyS0,115200\n' \
-  "$PART2_UUID" "$clocksource_opt" > "$MNT/etc/kernel/cmdline"
+if [[ $virt_type == "kvm" || $virt_type == "qemu" ]]; then
+  console_opt="console=tty0 console=ttyS0,115200"
+fi
+printf 'root=PARTUUID=%s zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs%s overlay.redirect_dir=off overlay.metacopy=off quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog %s\n' \
+  "$PART2_UUID" "$clocksource_opt" "$console_opt" > "$MNT/etc/kernel/cmdline"
 
 rm -rf "$MNT/boot/"initramfs-*.img "$MNT/boot/"vmlinuz-* "$MNT/boot/limine.conf"* "$MNT/boot/EFI/Linux" "$MNT/boot/EFI/limine" 2>/dev/null || true
 mkdir -p "$MNT/boot/EFI/BOOT" "$MNT/etc/mkinitcpio.d"
@@ -810,7 +835,6 @@ enable_units=(
   systemd-timesyncd.service
   nftables.service
   sshd.service
-  qemu-guest-agent.service
   systemd-oomd.service
   fstrim.timer
   btrfs-scrub@-.timer
@@ -819,6 +843,12 @@ enable_units=(
   omarchy-update-boot-check.service
   getty@tty1.service
 )
+if [[ -n $virt_type ]]; then
+  enable_units+=(qemu-guest-agent.service)
+fi
+if (( iwd_configured == 1 )); then
+  enable_units+=(iwd.service)
+fi
 if [[ ",${LIMIT_ROLES}," == *",inference,"* ]]; then
   enable_units+=(docker.socket)
 fi
@@ -839,6 +869,10 @@ arch-chroot "$MNT" systemctl mask \
   systemd-boot-random-seed.service \
   systemd-vconsole-setup.service \
   systemd-binfmt.service 2>/dev/null || true
+
+if [[ $GENERIC_MODE -eq 0 ]]; then
+  arch-chroot "$MNT" /usr/bin/ssh-keygen -A
+fi
 
 rm -rf "$MNT/var/cache/pacman/pkg/"*
 sync

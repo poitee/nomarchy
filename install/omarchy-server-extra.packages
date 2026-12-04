@@ -18,3 +18,8 @@ sbsigntools
 efitools
 age
 systemd-ukify
+amd-ucode
+intel-ucode
+omarchy-keyring
+efibootmgr
+iwd

@@ -30,6 +30,9 @@ cleanup() {
   if [[ -n $LOOP_DEV ]]; then
     losetup -d "$LOOP_DEV" 2>/dev/null || true
   fi
+  if [[ -x /usr/lib/omarchy/server/sync-device-lockdown && -f /etc/udev/rules.d/50-udev-default.rules ]]; then
+    /usr/lib/omarchy/server/sync-device-lockdown --require-vendor --apply-live >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 
@@ -153,6 +156,7 @@ mkdir -p "$MNT/usr/share/omarchy/bin" \
   "$MNT/etc/systemd/journald.conf.d" \
   "$MNT/etc/systemd/resolved.conf.d" \
   "$MNT/etc/systemd/system/nftables.service.d" \
+  "$MNT/etc/systemd/system/systemd-networkd-wait-online.service.d" \
   "$MNT/etc/omarchy-egress" \
   "$MNT/etc/systemd/system/docker.service.d" \
   "$MNT/etc/ssh/sshd_config.d" \
@@ -261,6 +265,9 @@ if [[ $ADMIN_USER != "owner" ]]; then
 fi
 install -m 0644 "$REPO/default/git/gitconfig" "$MNT/etc/gitconfig"
 install -m 0644 "$REPO/default/network/20-wired.network" "$MNT/etc/systemd/network/20-wired.network"
+install -m 0644 "$REPO/default/network/25-wireless.network" "$MNT/etc/systemd/network/25-wireless.network"
+install -m 0644 "$REPO/default/systemd/system/systemd-networkd-wait-online.service.d/10-nomarchy.conf" \
+  "$MNT/etc/systemd/system/systemd-networkd-wait-online.service.d/10-nomarchy.conf"
 install -m 0644 "$REPO/etc/profile.d/omarchy-server-greet.sh" "$MNT/etc/profile.d/omarchy-server-greet.sh"
 install -m 0644 "$REPO/etc/profile.d/omarchy-agent-env.sh" "$MNT/etc/profile.d/omarchy-agent-env.sh"
 install -m 0644 "$REPO/default/server/Caddyfile.egress" "$MNT/etc/omarchy-egress/Caddyfile"
@@ -365,7 +372,11 @@ EOF
 echo "=== [5/7] Creating users, /data hierarchy, & slice limits ==="
 systemd-sysusers --root="$MNT"
 
-arch-chroot "$MNT" env ADMIN_USER="$ADMIN_USER" bash -s <<'CHROOT_USERS'
+admin_groups="wheel,kvm,render,video,omarchy-ai-ops,omarchy-agent-acct,omarchy-egress"
+if [[ ",${LIMIT_ROLES}," == *",inference,"* ]]; then
+  admin_groups+=",docker"
+fi
+arch-chroot "$MNT" env ADMIN_USER="$ADMIN_USER" ADMIN_GROUPS="$admin_groups" bash -s <<'CHROOT_USERS'
 set -euo pipefail
 ln -sf /usr/share/zoneinfo/UTC /etc/localtime
 echo "en_US.UTF-8 UTF-8" > /etc/locale.gen
@@ -374,7 +385,7 @@ echo "LANG=en_US.UTF-8" > /etc/locale.conf
 echo "KEYMAP=us" > /etc/vconsole.conf
 
 if ! id "$ADMIN_USER" >/dev/null 2>&1; then
-  useradd -m -u 1000 -s /bin/bash -G wheel,omarchy-ai-ops,omarchy-agent-acct,omarchy-egress "$ADMIN_USER"
+  useradd -m -u 1000 -s /bin/bash -G "$ADMIN_GROUPS" "$ADMIN_USER"
 fi
 mkdir -p /data/{models,local-ai,docker,containerd,agent-accounts,workspaces} /data/cache/{cargo,uv,npm,go,pip}
 chown "${ADMIN_USER}:omarchy-agent-acct" /data/agent-accounts
@@ -397,9 +408,9 @@ if [[ $GENERIC_IMAGE == 1 ]]; then
   arch-chroot "$MNT" usermod -p '*' "$ADMIN_USER"
   : > "$MNT/home/${ADMIN_USER}/.ssh/authorized_keys"
   rm -f "$MNT/etc/ssh/ssh_host_"*
-  cloud_groups="[wheel, kvm, render, omarchy-ai-ops, omarchy-agent-acct, omarchy-egress]"
+  cloud_groups="[wheel, kvm, render, video, omarchy-ai-ops, omarchy-agent-acct, omarchy-egress]"
   if [[ ",${LIMIT_ROLES}," == *",inference,"* ]]; then
-    cloud_groups="[wheel, kvm, render, docker, omarchy-ai-ops, omarchy-agent-acct, omarchy-egress]"
+    cloud_groups="[wheel, kvm, render, video, docker, omarchy-ai-ops, omarchy-agent-acct, omarchy-egress]"
   fi
   mkdir -p "$MNT/etc/cloud/cloud.cfg.d"
   cat > "$MNT/etc/cloud/cloud.cfg.d/90-nomarchy.cfg" <<EOF
@@ -470,7 +481,7 @@ cat > "$MNT/etc/mkinitcpio.conf.d/99-omarchy-server.conf" <<EOF
 MODULES=(${init_mods})
 BINARIES=()
 FILES=()
-HOOKS=(base udev autodetect modconf block filesystems omarchy-device-lockdown omarchy-server-slim)
+HOOKS=(base udev microcode autodetect modconf keyboard block filesystems omarchy-device-lockdown omarchy-server-slim)
 COMPRESSION="zstd"
 COMPRESSION_OPTIONS=(-3)
 EOF

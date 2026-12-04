@@ -29,6 +29,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 (( EUID == 0 )) || { echo "Run as root" >&2; exit 1; }
+cleanup_lockdown() {
+  if [[ -x /usr/lib/omarchy/server/sync-device-lockdown && -f /etc/udev/rules.d/50-udev-default.rules ]]; then
+    /usr/lib/omarchy/server/sync-device-lockdown --require-vendor --apply-live >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_lockdown EXIT
 [[ -d /usr/share/archiso/configs/releng ]] || {
   echo "Missing /usr/share/archiso/configs/releng (install archiso)" >&2
   exit 1

@@ -22,7 +22,7 @@ if [[ -S /run/udev/control ]]; then
   if [[ ! -e /dev/kvm ]]; then
     need_settle=1
   else
-    for dev in /dev/kvm /dev/vhost-net /dev/vhost-vsock /dev/vsock; do
+    for dev in /dev/kvm /dev/vhost-net /dev/vhost-vsock /dev/vsock /dev/kfd /dev/dri/renderD* /dev/accel/accel*; do
       if [[ -e $dev ]] && [[ $(stat -c '%a' "$dev" 2>/dev/null || echo "") != "660" ]]; then
         need_settle=1
         break
