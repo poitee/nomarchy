@@ -876,11 +876,12 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                    vt=$(awk '{printf \"%.0f\", $1/1048576}' \"$d/mem_info_vram_total\" 2>/dev/null || echo 0); \
                    gu=$(awk '{printf \"%.0f\", $1/1048576}' \"$d/mem_info_gtt_used\" 2>/dev/null || echo 0); \
                    gt=$(awk '{printf \"%.0f\", $1/1048576}' \"$d/mem_info_gtt_total\" 2>/dev/null || echo 0); \
-                   printf '  %-8s VRAM %s/%s MiB | GTT %s/%s MiB\\n' \"$card\" \"$vu\" \"$vt\" \"$gu\" \"$gt\"; \
+                   dpm=$(cat \"$d/power_dpm_force_performance_level\" 2>/dev/null || echo n/a); \
+                   printf '  %-8s VRAM %s/%s MiB | GTT %s/%s MiB | DPM %s\\n' \"$card\" \"$vu\" \"$vt\" \"$gu\" \"$gt\" \"$dpm\"; \
                  done; \
                  echo; echo '=== AMD TTM / Unified RAM & NVIDIA Modprobe ==='; \
                  cat /sys/module/ttm/parameters/pages_limit 2>/dev/null | awk '{printf \"ttm.pages_limit = %s (~%.1f GiB)\\n\", $1, ($1*4096)/(1024^3)}' || echo '(ttm module not loaded)'; \
-                 cat /etc/modprobe.d/92-omarchy-server-apu.conf /etc/modprobe.d/omarchy-nvidia-access.conf 2>/dev/null || true; \
+                 cat /etc/modprobe.d/92-omarchy-server-apu.conf /etc/udev/rules.d/93-omarchy-server-amdgpu-dpm.rules /etc/modprobe.d/omarchy-nvidia-access.conf 2>/dev/null || true; \
                  echo; echo '=== Tooling Availability ==='; \
                  for bin in nvidia-smi amd-smi rocm-smi rocminfo vulkaninfo gufo llama-server llama-bench ollama nvtop amdgpu_top docker podman crun; do \
                    printf '  %-14s %s\\n' \"$bin\" \"$(command -v \"$bin\" || echo 'not installed')\"; \
@@ -1292,7 +1293,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
             );
             let roles_csv = host.roles.join(",");
             let script = format!(
-                "{} --roles {} --apply --json && systemctl daemon-reload && echo 'Applied and reloaded systemd.'",
+                "{} --roles {} --apply --json && systemctl daemon-reload && (udevadm control --reload 2>/dev/null || true) && echo 'Applied and reloaded systemd.'",
                 sh_quote(&calc),
                 sh_quote(&roles_csv)
             );
@@ -1305,7 +1306,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                     format!("Active roles: {}", roles_csv),
                     format!("Topology:     {} vCPU / {} MiB RAM", host.cpu_cores, host.mem_total_mib),
                     String::new(),
-                    "Writes /etc/systemd/system/omarchy*.slice.d/10-limits.conf and runs systemctl daemon-reload.".into(),
+                    "Writes slice limits, APU GTT/DPM rules when applicable, and reloads systemd/udev.".into(),
                 ],
                 spec,
             )
@@ -2115,7 +2116,8 @@ pub fn submit_checklist(
                  chmod 0644 \"$tmp\" && \
                  mv -f \"$tmp\" /etc/omarchy-server-roles && \
                  {calc} --roles {roles} --apply --json && \
-                 systemctl daemon-reload",
+                 systemctl daemon-reload && \
+                 (udevadm control --reload 2>/dev/null || true)",
                 calc = sh_quote(&calc),
                 roles = sh_quote(&roles_csv)
             );

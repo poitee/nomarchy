@@ -6,7 +6,10 @@ import json
 import math
 import os
 import pathlib
+import re
 import sys
+
+_PCI_ADDR_RE = re.compile(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]$")
 
 
 def detect_mem_gib() -> int:
@@ -22,33 +25,53 @@ def detect_mem_mib() -> int:
     return 8192
 
 
-def detect_unified_apu(m_gib: int) -> bool:
-    """Detect shared-memory AMD APU topology via KFD properties or DRM/GTT ratios."""
+def _scan_unified_apu(m_gib: int) -> tuple[bool, list[str]]:
+    """Detect shared-memory AMD APU topology and resolve its PCI slot address(es)."""
+    kfd_unified = False
+    addrs: list[str] = []
+    seen_addrs: set[str] = set()
+
+    def add_addr(addr: str) -> None:
+        norm = addr.lower()
+        if _PCI_ADDR_RE.fullmatch(norm) and norm not in seen_addrs:
+            if (pathlib.Path("/sys/bus/pci/devices") / norm).exists():
+                seen_addrs.add(norm)
+                addrs.append(norm)
+
     kfd_nodes = pathlib.Path("/sys/class/kfd/kfd/topology/nodes")
     try:
         if kfd_nodes.is_dir():
             for props in sorted(kfd_nodes.glob("*/properties")):
                 try:
-                    simd = 0
-                    local_mem = None
+                    kv: dict[str, int] = {}
                     for line in props.read_text(encoding="utf-8", errors="ignore").splitlines():
                         parts = line.split()
                         if len(parts) < 2:
                             continue
-                        key, val = parts[0], parts[1]
-                        if key == "simd_count":
-                            simd = int(val)
-                        elif key == "local_mem_size":
-                            local_mem = int(val)
-                    if simd > 0 and local_mem == 0:
-                        return True
-                except (OSError, ValueError):
+                        try:
+                            kv[parts[0]] = int(val := parts[1])
+                        except ValueError:
+                            continue
+                    simd = kv.get("simd_count", 0)
+                    local_mem = kv.get("local_mem_size")
+                    vendor_id = kv.get("vendor_id", 4098)
+                    if simd > 0 and local_mem == 0 and vendor_id == 4098:
+                        kfd_unified = True
+                        loc = kv.get("location_id", 0)
+                        domain = kv.get("domain", 0)
+                        if loc > 0:
+                            bus = (loc >> 8) & 0xFF
+                            dev = (loc >> 3) & 0x1F
+                            fn = loc & 0x7
+                            add_addr(f"{domain:04x}:{bus:02x}:{dev:02x}.{fn}")
+                except OSError:
                     continue
     except OSError:
         pass
 
     drm_root = pathlib.Path("/sys/class/drm")
     mem_bytes = m_gib * 1024 * 1024 * 1024
+    drm_unified = False
     try:
         if drm_root.is_dir():
             for dev_dir in sorted(drm_root.glob("card*/device")):
@@ -59,13 +82,24 @@ def detect_unified_apu(m_gib: int) -> bool:
                     vram = int((dev_dir / "mem_info_vram_total").read_text(encoding="utf-8", errors="ignore").strip())
                     gtt = int((dev_dir / "mem_info_gtt_total").read_text(encoding="utf-8", errors="ignore").strip())
                     if vram < 0.25 * mem_bytes and gtt >= 0.40 * mem_bytes:
-                        return True
+                        drm_unified = True
+                        add_addr(dev_dir.resolve().name)
                 except (OSError, ValueError):
                     continue
     except OSError:
         pass
 
-    return False
+    return (kfd_unified or drm_unified), sorted(addrs)
+
+
+def detect_unified_apu(m_gib: int) -> bool:
+    """Detect shared-memory AMD APU topology via KFD properties or DRM/GTT ratios."""
+    return _scan_unified_apu(m_gib)[0]
+
+
+def detect_unified_apu_pci_addrs(m_gib: int) -> list[str]:
+    """Return sorted PCI slot addresses (e.g. 0000:bd:00.0) of detected unified AMD APUs."""
+    return _scan_unified_apu(m_gib)[1]
 
 
 def main() -> int:
@@ -75,6 +109,7 @@ def main() -> int:
     ap.add_argument("--no-unified", dest="unified", action="store_false")
     ap.add_argument("--unified-reserve-gib", type=int, default=None)
     ap.add_argument("--host-ram-reserve-gib", type=int, default=12)
+    ap.add_argument("--amdgpu-dpm", choices=["auto", "high"], default=None)
     ap.add_argument("--root", default="/")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--json", action="store_true")
@@ -87,10 +122,16 @@ def main() -> int:
     m_mib = detect_mem_mib()
     m_gib = max(1, round(m_mib / 1024))
     n_cpu = os.cpu_count() or 1
+    detected_unified, unified_pci_addrs = _scan_unified_apu(m_gib)
     is_unified = (
-        (m_gib >= 32 and detect_unified_apu(m_gib))
+        (m_gib >= 32 and detected_unified)
         if args.unified is None
         else bool(args.unified)
+    )
+    amdgpu_dpm_level = (
+        args.amdgpu_dpm
+        if args.amdgpu_dpm is not None
+        else ("high" if is_unified and has_inf and m_gib >= 32 else "auto")
     )
     s_gib = max(4, min(16, math.floor(0.08 * m_gib)))
 
@@ -145,6 +186,8 @@ def main() -> int:
         "mem_total_gib": m_gib,
         "cpus": n_cpu,
         "unified_memory": is_unified,
+        "unified_apu_pci_addrs": unified_pci_addrs,
+        "amdgpu_dpm_level": amdgpu_dpm_level,
         "system_reserve_gib": s_gib,
         "inference_reserve_gib": r_gib,
         "inference_high_gib": r_high_gib,
@@ -197,6 +240,47 @@ def main() -> int:
                     apu_modprobe.unlink()
             except OSError:
                 pass
+
+        dpm_rule = root / "etc/udev/rules.d/93-omarchy-server-amdgpu-dpm.rules"
+        dpm_marker = "# omarchy-auto-apu-dpm"
+        live_sysfs = root.resolve() == pathlib.Path("/")
+        if amdgpu_dpm_level == "high" and unified_pci_addrs:
+            lines = [
+                dpm_marker,
+                "# Pin unified-memory AMD APU DPM to high when the inference role is active",
+            ]
+            for addr in unified_pci_addrs:
+                lines.append(
+                    f'ACTION=="add|bind|change", SUBSYSTEM=="pci", KERNEL=="{addr}", '
+                    f'DRIVER=="amdgpu", ATTR{{vendor}}=="0x1002", '
+                    f'TEST=="power_dpm_force_performance_level", '
+                    f'ATTR{{power_dpm_force_performance_level}}="high"'
+                )
+                lines.append(
+                    f'ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", '
+                    f'KERNELS=="{addr}", DRIVERS=="amdgpu", ATTRS{{vendor}}=="0x1002", '
+                    f'TEST=="device/power_dpm_force_performance_level", '
+                    f'ATTR{{device/power_dpm_force_performance_level}}="high"'
+                )
+            dpm_rule.parent.mkdir(parents=True, exist_ok=True)
+            dpm_rule.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            dpm_rule.chmod(0o644)
+        elif dpm_rule.exists():
+            try:
+                if dpm_rule.read_text(encoding="utf-8").startswith(dpm_marker):
+                    dpm_rule.unlink()
+            except OSError:
+                pass
+
+        if live_sysfs and unified_pci_addrs:
+            target_dpm = "high" if amdgpu_dpm_level == "high" else "auto"
+            for addr in unified_pci_addrs:
+                dpm_sysfs = pathlib.Path("/sys/bus/pci/devices") / addr / "power_dpm_force_performance_level"
+                try:
+                    if dpm_sysfs.exists():
+                        dpm_sysfs.write_text(f"{target_dpm}\n", encoding="utf-8")
+                except OSError:
+                    pass
 
     if args.json or not args.apply:
         print(json.dumps(out, indent=2))
