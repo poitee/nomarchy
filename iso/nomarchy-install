@@ -838,6 +838,7 @@ virt_type=""
 if command -v systemd-detect-virt >/dev/null 2>&1; then
   virt_type=$(systemd-detect-virt --vm 2>/dev/null || true)
 fi
+[[ $virt_type == "none" ]] && virt_type=""
 clocksource_opt=""
 iommu_opt=""
 console_opt="console=tty0"
