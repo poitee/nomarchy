@@ -252,6 +252,7 @@ if [[ -f "$REPO/default/systemd/system/nftables.service.d/10-nomarchy.conf" ]]; 
 else
   cat > "$MNT/etc/systemd/system/nftables.service.d/10-nomarchy.conf" <<'EOF'
 [Service]
+RemainAfterExit=yes
 ExecStart=
 ExecStart=/usr/bin/nft -f /etc/omarchy-nftables.conf
 EOF

@@ -14,6 +14,7 @@ OWNER_PW_FILE=""
 REMOTE_AI_URL="http://127.0.0.1:18400"
 ALLOW_SSH_PASSWORD=0
 GENERIC_MODE=0
+SERIAL_CONSOLE=0
 LIMIT_ROLES="${OMARCHY_LIMIT_ROLES:-}"
 INTERACTIVE=0
 ASSUME_YES=0
@@ -39,6 +40,7 @@ Options:
   --allow-ssh-password     Allow SSH password authentication (default: key-only SSH)
   --remote-ai-url <url>    Egress worker AI endpoint (default: http://127.0.0.1:18400)
   --roles <csv>            Cgroup slice roles (default: auto by RAM / --generic)
+  --serial-console         Keep primary serial console (ttyS0) in installed cmdline
   --generic                Prepare cloud-init image with uninitialized machine-id
   --yes                    Skip confirmation prompt before wiping --disk
 EOF
@@ -62,6 +64,7 @@ while [[ $# -gt 0 ]]; do
     --allow-ssh-password) ALLOW_SSH_PASSWORD=1; shift ;;
     --remote-ai-url) REMOTE_AI_URL="${2:?missing --remote-ai-url value}"; shift 2 ;;
     --roles) LIMIT_ROLES="${2:?missing --roles value}"; shift 2 ;;
+    --serial-console) SERIAL_CONSOLE=1; shift ;;
     --generic) GENERIC_MODE=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -95,6 +98,42 @@ trap cleanup EXIT
 valid_username() {
   local u="$1"
   [[ $u =~ ^[a-z_][a-z0-9_-]{0,31}$ && $u != "root" && $u != "nobody" ]]
+}
+
+release_disk_holders() {
+  local disk="$1"
+  local sdev ddev vg mdev
+  local -a disk_devs=()
+
+  mapfile -t disk_devs < <(lsblk -nr -o PATH "$disk" 2>/dev/null | awk 'NF')
+
+  while read -r sdev; do
+    [[ -n $sdev ]] && swapoff "$sdev" 2>/dev/null || true
+  done < <(lsblk -nr -o PATH,MOUNTPOINT "$disk" 2>/dev/null | awk '$NF == "[SWAP]" { print $1 }')
+
+  if (( ${#disk_devs[@]} > 0 )) && command -v pvs >/dev/null 2>&1 && command -v vgchange >/dev/null 2>&1; then
+    while read -r vg; do
+      [[ -n $vg ]] && vgchange -an "$vg" 2>/dev/null || true
+    done < <(pvs --noheadings -o vg_name "${disk_devs[@]}" 2>/dev/null | awk 'NF { print $1 }' | sort -u)
+  fi
+
+  while read -r ddev; do
+    [[ -n $ddev ]] || continue
+    if command -v cryptsetup >/dev/null 2>&1; then
+      cryptsetup close "$ddev" 2>/dev/null || true
+    fi
+    if command -v dmsetup >/dev/null 2>&1; then
+      dmsetup remove "$ddev" 2>/dev/null || true
+    fi
+  done < <(lsblk -nr -o PATH,TYPE "$disk" 2>/dev/null | awk '$2 ~ /^(crypt|dm|lvm|linear|multipath)$/ { print $1 }' | tac)
+
+  if command -v mdadm >/dev/null 2>&1; then
+    while read -r mdev; do
+      [[ -n $mdev ]] && mdadm --stop "$mdev" 2>/dev/null || true
+    done < <(lsblk -nr -o PATH,TYPE "$disk" 2>/dev/null | awk '$2 ~ /^(raid|md)/ { print $1 }' | sort -u)
+  fi
+
+  udevadm settle 2>/dev/null || true
 }
 
 check_network_screen() {
@@ -331,6 +370,8 @@ if [[ $ASSUME_YES -ne 1 ]]; then
   [[ $reply == "YES" ]] || { echo "Aborted." >&2; exit 1; }
 fi
 
+release_disk_holders "$DISK"
+
 EFI_PART=$(part_path "$DISK" 1)
 ROOT_PART=$(part_path "$DISK" 2)
 DATA_PART=$(part_path "$DISK" 3)
@@ -535,6 +576,7 @@ if [[ -f "$NOMARCHY_SHARE/default/systemd/system/nftables.service.d/10-nomarchy.
 else
   cat > "$MNT/etc/systemd/system/nftables.service.d/10-nomarchy.conf" <<'EOF'
 [Service]
+RemainAfterExit=yes
 ExecStart=
 ExecStart=/usr/bin/nft -f /etc/omarchy-nftables.conf
 EOF
@@ -797,15 +839,21 @@ if command -v systemd-detect-virt >/dev/null 2>&1; then
   virt_type=$(systemd-detect-virt --vm 2>/dev/null || true)
 fi
 clocksource_opt=""
-console_opt="console=ttyS0,115200 console=tty0"
+iommu_opt=""
+console_opt="console=tty0"
+if [[ -z $virt_type ]]; then
+  iommu_opt=" iommu=pt"
+fi
 if [[ $virt_type == "kvm" ]]; then
   clocksource_opt=" clocksource=kvm-clock"
 fi
 if [[ $virt_type == "kvm" || $virt_type == "qemu" ]]; then
   console_opt="console=tty0 console=ttyS0,115200"
+elif [[ $SERIAL_CONSOLE -eq 1 ]] || { [[ -r /proc/tty/driver/serial ]] && awk '/^0:/ && !/uart:unknown/' /proc/tty/driver/serial | grep -q .; }; then
+  console_opt="console=ttyS0,115200 console=tty0"
 fi
-printf 'root=PARTUUID=%s zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs%s overlay.redirect_dir=off overlay.metacopy=off quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog %s\n' \
-  "$PART2_UUID" "$clocksource_opt" "$console_opt" > "$MNT/etc/kernel/cmdline"
+printf 'root=PARTUUID=%s zswap.enabled=0 rootflags=subvol=@ rw rootfstype=btrfs%s%s overlay.redirect_dir=off overlay.metacopy=off quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 nowatchdog %s\n' \
+  "$PART2_UUID" "$clocksource_opt" "$iommu_opt" "$console_opt" > "$MNT/etc/kernel/cmdline"
 
 rm -rf "$MNT/boot/"initramfs-*.img "$MNT/boot/"vmlinuz-* "$MNT/boot/limine.conf"* "$MNT/boot/EFI/Linux" "$MNT/boot/EFI/limine" 2>/dev/null || true
 mkdir -p "$MNT/boot/EFI/BOOT" "$MNT/etc/mkinitcpio.d"

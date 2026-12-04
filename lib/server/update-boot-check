@@ -51,8 +51,20 @@ if [[ -x $calc_limits ]]; then
   if (( mem_gib < 20 )) && [[ ",${eff_roles}," == *",inference,"* && ",${eff_roles}," == *",agent-worker,"* ]]; then
     eff_roles="server-base,agent-worker"
   fi
+  unified_flag=0
+  for props in /sys/class/kfd/kfd/topology/nodes/*/properties; do
+    [[ -r $props ]] || continue
+    if awk '
+      $1 == "simd_count" { simd = $2 + 0 }
+      $1 == "local_mem_size" { vram = $2 + 0; seen_vram = 1 }
+      END { exit !(simd > 0 && seen_vram && vram == 0) }
+    ' "$props"; then
+      unified_flag=1
+      break
+    fi
+  done
   topo_file="/var/lib/omarchy/state/limits-topology"
-  topo_now="${mem_kib}:${cpus}:${eff_roles}"
+  topo_now="${mem_kib}:${cpus}:${eff_roles}:${unified_flag}"
   topo_prev=""
   [[ -r $topo_file ]] && topo_prev=$(tr -d '\r\n' < "$topo_file")
   if [[ $topo_now != "$topo_prev" ]]; then

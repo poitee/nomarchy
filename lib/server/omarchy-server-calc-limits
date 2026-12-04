@@ -18,11 +18,58 @@ def detect_mem_gib() -> int:
     return 8
 
 
+def detect_unified_apu(m_gib: int) -> bool:
+    """Detect shared-memory AMD APU topology via KFD properties or DRM/GTT ratios."""
+    kfd_nodes = pathlib.Path("/sys/class/kfd/kfd/topology/nodes")
+    try:
+        if kfd_nodes.is_dir():
+            for props in sorted(kfd_nodes.glob("*/properties")):
+                try:
+                    simd = 0
+                    local_mem = None
+                    for line in props.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        parts = line.split()
+                        if len(parts) < 2:
+                            continue
+                        key, val = parts[0], parts[1]
+                        if key == "simd_count":
+                            simd = int(val)
+                        elif key == "local_mem_size":
+                            local_mem = int(val)
+                    if simd > 0 and local_mem == 0:
+                        return True
+                except (OSError, ValueError):
+                    continue
+    except OSError:
+        pass
+
+    drm_root = pathlib.Path("/sys/class/drm")
+    mem_bytes = m_gib * 1024 * 1024 * 1024
+    try:
+        if drm_root.is_dir():
+            for dev_dir in sorted(drm_root.glob("card*/device")):
+                try:
+                    vendor = (dev_dir / "vendor").read_text(encoding="utf-8", errors="ignore").strip().lower()
+                    if vendor != "0x1002":
+                        continue
+                    vram = int((dev_dir / "mem_info_vram_total").read_text(encoding="utf-8", errors="ignore").strip())
+                    gtt = int((dev_dir / "mem_info_gtt_total").read_text(encoding="utf-8", errors="ignore").strip())
+                    if vram < 0.25 * mem_bytes and gtt >= 0.40 * mem_bytes:
+                        return True
+                except (OSError, ValueError):
+                    continue
+    except OSError:
+        pass
+
+    return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--roles", default="server-base,inference,agent-worker")
-    ap.add_argument("--unified", action="store_true")
-    ap.add_argument("--unified-reserve-gib", type=int, default=16)
+    ap.add_argument("--unified", action="store_true", default=None)
+    ap.add_argument("--no-unified", dest="unified", action="store_false")
+    ap.add_argument("--unified-reserve-gib", type=int, default=None)
     ap.add_argument("--host-ram-reserve-gib", type=int, default=12)
     ap.add_argument("--root", default="/")
     ap.add_argument("--apply", action="store_true")
@@ -35,14 +82,25 @@ def main() -> int:
 
     m_gib = detect_mem_gib()
     n_cpu = os.cpu_count() or 1
-    s_gib = max(4, math.floor(0.08 * m_gib))
+    is_unified = (
+        (m_gib >= 32 and detect_unified_apu(m_gib))
+        if args.unified is None
+        else bool(args.unified)
+    )
+    s_gib = max(4, min(16, math.floor(0.08 * m_gib)))
 
     if not has_inf:
         r_gib = 0
-    elif args.unified:
-        r_gib = max(12, args.unified_reserve_gib)
+        r_high_gib = 0
+    elif is_unified:
+        if args.unified_reserve_gib is not None:
+            r_gib = max(12, args.unified_reserve_gib)
+        else:
+            r_gib = max(16, min(m_gib - s_gib - 8, math.floor(0.75 * m_gib)))
+        r_high_gib = max(r_gib + 2, m_gib - s_gib)
     else:
         r_gib = max(12, args.host_ram_reserve_gib)
+        r_high_gib = max(r_gib + 2, m_gib - s_gib)
 
     a_gib = m_gib - s_gib - r_gib
     if has_inf and has_wrk and a_gib < 4:
@@ -50,9 +108,16 @@ def main() -> int:
         return 1
     a_gib = max(4, a_gib)
 
+    ttm_gtt_gib = 0
+    ttm_pages = 0
+    if is_unified and has_inf and m_gib >= 32:
+        ttm_reserve = max(12, math.ceil(0.12 * m_gib))
+        ttm_gtt_gib = max(16, m_gib - ttm_reserve)
+        ttm_pages = ttm_gtt_gib * 262144
+
     gib = 1024 * 1024 * 1024
     r_bytes = r_gib * gib
-    r_high_bytes = (r_gib + 2) * gib
+    r_high_bytes = (r_high_gib if has_inf else 2) * gib
     a_bytes = a_gib * gib
     jobs_max_bytes = max(2, a_gib - 1) * gib
     jobs_high_bytes = math.floor(0.85 * jobs_max_bytes)
@@ -67,8 +132,11 @@ def main() -> int:
     out = {
         "mem_total_gib": m_gib,
         "cpus": n_cpu,
+        "unified_memory": is_unified,
         "system_reserve_gib": s_gib,
         "inference_reserve_gib": r_gib,
+        "inference_high_gib": r_high_gib,
+        "ttm_gtt_gib": ttm_gtt_gib,
         "agents_max_gib": a_gib,
         "inference_cpu_quota_pct": inf_cpu_pct,
         "agents_jobs_cpu_quota_pct": wrk_cpu_pct,
@@ -94,6 +162,24 @@ def main() -> int:
             p = root / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(body, encoding="utf-8")
+
+        apu_modprobe = root / "etc/modprobe.d/92-omarchy-server-apu.conf"
+        marker = "# omarchy-auto-apu-ttm"
+        if ttm_pages > 0:
+            apu_modprobe.parent.mkdir(parents=True, exist_ok=True)
+            apu_modprobe.write_text(
+                f"{marker}\n"
+                "# Unlock unified-memory AMD APU GTT pool for local AI inference\n"
+                f"options ttm pages_limit={ttm_pages} page_pool_size={ttm_pages}\n",
+                encoding="utf-8",
+            )
+            apu_modprobe.chmod(0o644)
+        elif apu_modprobe.exists():
+            try:
+                if apu_modprobe.read_text(encoding="utf-8").startswith(marker):
+                    apu_modprobe.unlink()
+            except OSError:
+                pass
 
     if args.json or not args.apply:
         print(json.dumps(out, indent=2))
