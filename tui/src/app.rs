@@ -8,6 +8,7 @@ use crate::menu::{
 use crate::system::{CommandOutput, CommandSpec, HostSnapshot, PerfHistory, probe_host};
 use crate::theme::{ThemeId, load_saved_theme, save_theme};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -26,6 +27,8 @@ pub enum Modal {
         title: String,
         body: Vec<String>,
         spec: CommandSpec,
+        confirm_label: String,
+        destructive: bool,
         focus_confirm: bool,
     },
     Form {
@@ -55,7 +58,41 @@ pub enum Modal {
     Pager {
         output: CommandOutput,
         scroll: usize,
+        filter: String,
+        filtering: bool,
     },
+}
+
+impl Modal {
+    pub fn pager(output: CommandOutput) -> Self {
+        Self::Pager {
+            output,
+            scroll: 0,
+            filter: String::new(),
+            filtering: false,
+        }
+    }
+}
+
+fn char_to_byte(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len())
+}
+
+fn pager_line_count(output: &CommandOutput, filter: &str) -> usize {
+    let q = filter.trim();
+    if q.is_empty() {
+        output.lines.len()
+    } else {
+        let needle = q.to_lowercase();
+        output
+            .lines
+            .iter()
+            .filter(|l| l.to_lowercase().contains(&needle))
+            .count()
+    }
 }
 
 pub struct App {
@@ -162,7 +199,7 @@ impl App {
             ),
             !ok,
         ));
-        self.modal = Some(Modal::Pager { output, scroll: 0 });
+        self.modal = Some(Modal::pager(output));
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -196,6 +233,7 @@ impl App {
             KeyCode::Char('a') => self.trigger_action(ActionId::LaunchAmdgpuTop),
             KeyCode::Char('s') => self.trigger_action(ActionId::LaunchNetMonitor),
             KeyCode::Char('/') => self.open_search(),
+            KeyCode::Char('?') | KeyCode::F(1) => self.open_help(),
             _ => {}
         }
     }
@@ -238,13 +276,14 @@ impl App {
                 }
             }
             KeyCode::Char('/') => self.open_search(),
+            KeyCode::Char('?') | KeyCode::F(1) => self.open_help(),
             KeyCode::Char('g') => {
                 self.mode = ViewMode::PerfGraphs;
                 self.toast = None;
             }
             KeyCode::Char('t') => {
                 self.theme = self.theme.next();
-                if !self.demo {
+                if !self.demo && !self.read_only {
                     let _ = save_theme(self.theme);
                 }
                 self.toast = Some((format!("Theme: {}", self.theme.name()), false));
@@ -267,6 +306,52 @@ impl App {
             selected: 0,
             all: all_actions(),
         });
+    }
+
+    pub fn open_help(&mut self) {
+        let help = CommandOutput {
+            title: "Nomarchy Keyboard & Action Reference".to_string(),
+            cmdline: "nomarchy --help (interactive)".to_string(),
+            exit_code: 0,
+            duration: Duration::ZERO,
+            lines: vec![
+                "GLOBAL & MENU NAVIGATION".into(),
+                "  ↑/↓ or j/k          Move selection (Home/End jump first/last)".into(),
+                "  Enter / → / l       Open submenu or run selected action".into(),
+                "  1-9                 Jump directly to item 1-9 and activate".into(),
+                "  Esc / ← / h / Bksp  Return to parent menu".into(),
+                "  /                   Open global fuzzy Command Palette".into(),
+                "  g                   Switch to Live Performance Graphs (500ms)".into(),
+                "  t                   Cycle TUI color theme (8 palettes)".into(),
+                "  r                   Refresh live host telemetry snapshot".into(),
+                "  ? or F1             Open this Help reference".into(),
+                "  q or Ctrl+C         Quit nomarchy".into(),
+                "".into(),
+                "MODAL & EXECUTION CONTROLS".into(),
+                "  Running command     Esc or Ctrl+C cancels active captured command".into(),
+                "  Confirm             y confirm, n/Esc/q cancel, Tab/←→ switch button".into(),
+                "                      (Destructive actions default focus to Cancel)".into(),
+                "  Forms               Tab/↓ next field, ←→/Home/End move cursor,".into(),
+                "                      Ctrl+A/E line ends, Ctrl+U clear, Ctrl+W word del".into(),
+                "  Checklists          Space toggle item, Enter submit, Esc cancel".into(),
+                "  Output Pager        / filter lines, Esc clear filter, ↑↓/PgUp/PgDn/g/G".into(),
+                "".into(),
+                "ACTION BADGES".into(),
+                "  [menu]              Submenu navigation".into(),
+                "  [live]              Live graphs or TUI theme selector".into(),
+                "  [view]              Read-only inspection / local status".into(),
+                "  [write]             Modifies local files/config (blocked in --read-only)".into(),
+                "  [TTY]               Suspends TUI for interactive terminal program".into(),
+                "  [sudo]              Elevates via sudo -v if needed, captures output".into(),
+                "  [sudo·TTY]          Interactive root workflow (pacman/yay/fzf/passwd)".into(),
+                "".into(),
+                "SAFETY MODES".into(),
+                "  --demo              Simulated node telemetry; skips system writes".into(),
+                "  --read-only         Blocks all mutating & write actions".into(),
+                "  --ascii / NO_COLOR  Plain borders & monochrome fallback (dumb/vt100/vt220)".into(),
+            ],
+        };
+        self.modal = Some(Modal::pager(help));
     }
 
     fn activate_item(&mut self, item: MenuItem) {
@@ -292,16 +377,24 @@ impl App {
             ActionOutcome::RunCommand(spec) => {
                 self.queue_exec(spec);
             }
-            ActionOutcome::Confirm { title, body, spec } => {
+            ActionOutcome::Confirm {
+                title,
+                body,
+                spec,
+                confirm_label,
+                destructive,
+            } => {
                 self.modal = Some(Modal::Confirm {
                     title,
                     body,
                     spec,
-                    focus_confirm: true,
+                    confirm_label,
+                    destructive,
+                    focus_confirm: !destructive,
                 });
             }
             ActionOutcome::ShowText(output) => {
-                self.modal = Some(Modal::Pager { output, scroll: 0 });
+                self.modal = Some(Modal::pager(output));
             }
             ActionOutcome::OpenForm {
                 kind,
@@ -351,6 +444,9 @@ impl App {
             }
             ActionOutcome::SetTheme(theme) => {
                 self.theme = theme;
+                if !self.demo && !self.read_only {
+                    let _ = save_theme(theme);
+                }
                 self.toast = Some((format!("Theme set to {}", theme.name()), false));
             }
         }
@@ -383,10 +479,7 @@ impl App {
                     ),
                 ],
             };
-            self.modal = Some(Modal::Pager {
-                output: simulated,
-                scroll: 0,
-            });
+            self.modal = Some(Modal::pager(simulated));
             return;
         }
         self.pending_exec = Some(spec);
@@ -474,18 +567,81 @@ impl App {
                 KeyCode::Tab | KeyCode::Down => {
                     if !fields.is_empty() {
                         *active_field = (*active_field + 1) % fields.len();
+                        if let Some(f) = fields.get_mut(*active_field) {
+                            f.cursor = f.cursor.min(f.value.chars().count());
+                        }
                     }
                     self.modal = Some(modal);
                 }
                 KeyCode::BackTab | KeyCode::Up => {
                     if !fields.is_empty() {
                         *active_field = (*active_field + fields.len() - 1) % fields.len();
+                        if let Some(f) = fields.get_mut(*active_field) {
+                            f.cursor = f.cursor.min(f.value.chars().count());
+                        }
+                    }
+                    self.modal = Some(modal);
+                }
+                KeyCode::Left => {
+                    if let Some(f) = fields.get_mut(*active_field) {
+                        f.cursor = f.cursor.saturating_sub(1);
+                    }
+                    self.modal = Some(modal);
+                }
+                KeyCode::Right => {
+                    if let Some(f) = fields.get_mut(*active_field) {
+                        f.cursor = (f.cursor + 1).min(f.value.chars().count());
+                    }
+                    self.modal = Some(modal);
+                }
+                KeyCode::Home => {
+                    if let Some(f) = fields.get_mut(*active_field) {
+                        f.cursor = 0;
+                    }
+                    self.modal = Some(modal);
+                }
+                KeyCode::End => {
+                    if let Some(f) = fields.get_mut(*active_field) {
+                        f.cursor = f.value.chars().count();
+                    }
+                    self.modal = Some(modal);
+                }
+                KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if let Some(f) = fields.get_mut(*active_field) {
+                        f.cursor = 0;
+                    }
+                    self.modal = Some(modal);
+                }
+                KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if let Some(f) = fields.get_mut(*active_field) {
+                        f.cursor = f.value.chars().count();
                     }
                     self.modal = Some(modal);
                 }
                 KeyCode::Backspace => {
                     if let Some(f) = fields.get_mut(*active_field) {
-                        f.value.pop();
+                        let len = f.value.chars().count();
+                        let cur = f.cursor.min(len);
+                        if cur > 0 {
+                            let start = char_to_byte(&f.value, cur - 1);
+                            let end = char_to_byte(&f.value, cur);
+                            f.value.drain(start..end);
+                            f.cursor = cur - 1;
+                        }
+                    }
+                    *error = None;
+                    self.modal = Some(modal);
+                }
+                KeyCode::Delete => {
+                    if let Some(f) = fields.get_mut(*active_field) {
+                        let len = f.value.chars().count();
+                        let cur = f.cursor.min(len);
+                        if cur < len {
+                            let start = char_to_byte(&f.value, cur);
+                            let end = char_to_byte(&f.value, cur + 1);
+                            f.value.drain(start..end);
+                            f.cursor = cur;
+                        }
                     }
                     *error = None;
                     self.modal = Some(modal);
@@ -493,25 +649,39 @@ impl App {
                 KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(f) = fields.get_mut(*active_field) {
                         f.value.clear();
+                        f.cursor = 0;
                     }
                     *error = None;
                     self.modal = Some(modal);
                 }
                 KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(f) = fields.get_mut(*active_field) {
-                        let trimmed = f.value.trim_end();
-                        if let Some(pos) = trimmed.rfind(char::is_whitespace) {
-                            f.value.truncate(pos + 1);
-                        } else {
-                            f.value.clear();
-                        }
+                        let cur = f.cursor.min(f.value.chars().count());
+                        let pos = char_to_byte(&f.value, cur);
+                        let before = &f.value[..pos];
+                        let trimmed = before.trim_end();
+                        let cut = trimmed
+                            .rfind(char::is_whitespace)
+                            .map(|i| {
+                                i + before[i..]
+                                    .chars()
+                                    .next()
+                                    .map(|c| c.len_utf8())
+                                    .unwrap_or(1)
+                            })
+                            .unwrap_or(0);
+                        f.value.drain(cut..pos);
+                        f.cursor = f.value[..cut].chars().count();
                     }
                     *error = None;
                     self.modal = Some(modal);
                 }
                 KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(f) = fields.get_mut(*active_field) {
-                        f.value.push(c);
+                        let cur = f.cursor.min(f.value.chars().count());
+                        let idx = char_to_byte(&f.value, cur);
+                        f.value.insert(idx, c);
+                        f.cursor = cur + 1;
                     }
                     *error = None;
                     self.modal = Some(modal);
@@ -625,36 +795,89 @@ impl App {
                 }
             }
 
-            Modal::Pager { output, scroll } => {
-                let max_scroll = output.lines.len().saturating_sub(1);
-                match key.code {
-                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {}
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        *scroll = (*scroll + 1).min(max_scroll);
-                        self.modal = Some(modal);
+            Modal::Pager {
+                output,
+                scroll,
+                filter,
+                filtering,
+            } => {
+                let total = pager_line_count(output, filter);
+                let max_scroll = total.saturating_sub(1);
+                if *filtering {
+                    match key.code {
+                        KeyCode::Esc => {
+                            *filtering = false;
+                            filter.clear();
+                            *scroll = 0;
+                            self.modal = Some(modal);
+                        }
+                        KeyCode::Enter => {
+                            *filtering = false;
+                            self.modal = Some(modal);
+                        }
+                        KeyCode::Backspace => {
+                            filter.pop();
+                            *scroll = 0;
+                            self.modal = Some(modal);
+                        }
+                        KeyCode::Down => {
+                            *scroll = (*scroll + 1).min(max_scroll);
+                            self.modal = Some(modal);
+                        }
+                        KeyCode::Up => {
+                            *scroll = scroll.saturating_sub(1);
+                            self.modal = Some(modal);
+                        }
+                        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            filter.push(c);
+                            *scroll = 0;
+                            self.modal = Some(modal);
+                        }
+                        _ => {
+                            self.modal = Some(modal);
+                        }
                     }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        *scroll = scroll.saturating_sub(1);
-                        self.modal = Some(modal);
-                    }
-                    KeyCode::PageDown | KeyCode::Char(' ') => {
-                        *scroll = (*scroll + 15).min(max_scroll);
-                        self.modal = Some(modal);
-                    }
-                    KeyCode::PageUp => {
-                        *scroll = scroll.saturating_sub(15);
-                        self.modal = Some(modal);
-                    }
-                    KeyCode::Char('g') | KeyCode::Home => {
-                        *scroll = 0;
-                        self.modal = Some(modal);
-                    }
-                    KeyCode::Char('G') | KeyCode::End => {
-                        *scroll = max_scroll;
-                        self.modal = Some(modal);
-                    }
-                    _ => {
-                        self.modal = Some(modal);
+                } else {
+                    match key.code {
+                        KeyCode::Esc => {
+                            if !filter.is_empty() {
+                                filter.clear();
+                                *scroll = 0;
+                                self.modal = Some(modal);
+                            }
+                        }
+                        KeyCode::Char('q') | KeyCode::Enter => {}
+                        KeyCode::Char('/') => {
+                            *filtering = true;
+                            self.modal = Some(modal);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            *scroll = (*scroll + 1).min(max_scroll);
+                            self.modal = Some(modal);
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            *scroll = scroll.saturating_sub(1);
+                            self.modal = Some(modal);
+                        }
+                        KeyCode::PageDown | KeyCode::Char(' ') => {
+                            *scroll = (*scroll + 15).min(max_scroll);
+                            self.modal = Some(modal);
+                        }
+                        KeyCode::PageUp => {
+                            *scroll = scroll.saturating_sub(15);
+                            self.modal = Some(modal);
+                        }
+                        KeyCode::Char('g') | KeyCode::Home => {
+                            *scroll = 0;
+                            self.modal = Some(modal);
+                        }
+                        KeyCode::Char('G') | KeyCode::End => {
+                            *scroll = max_scroll;
+                            self.modal = Some(modal);
+                        }
+                        _ => {
+                            self.modal = Some(modal);
+                        }
                     }
                 }
             }

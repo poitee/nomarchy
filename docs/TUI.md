@@ -1,6 +1,6 @@
 # Nomarchy Management TUI (`nomarchy`)
 
-`nomarchy` is a single-binary Rust and Ratatui terminal management interface for **Nomarchy** (an independent, unofficial headless Arch Linux server OS; not affiliated with Omarchy). It compiles to an ~890 KiB (`< 1 MiB`) stripped binary (`opt-level = "z"`, LTO, zero extra server runtime packages beyond base glibc) and bundles live host telemetry, rolling sparkline graphs, fuzzy action search, package/runtime management, Local AI setup, agent workspace tools, cgroup slice controls, security lockdown audits, and 8 built-in dark color themes into one SSH- and serial-friendly workflow.
+`nomarchy` is a single-binary Rust and Ratatui terminal management interface for **Nomarchy** (an independent, unofficial headless Arch Linux server OS; not affiliated with Omarchy). It compiles to an ~1.0 MiB (`< 1 MiB`) stripped binary (`opt-level = "z"`, LTO, zero extra server runtime packages beyond base glibc) and bundles live host telemetry, rolling sparkline graphs, fuzzy action search, package/runtime management, Local AI setup, agent workspace tools, cgroup slice controls, security lockdown audits, and 8 built-in dark color themes into one SSH- and serial-friendly workflow.
 
 ---
 
@@ -47,9 +47,9 @@ cargo test --locked --manifest-path tui/Cargo.toml
 |---|---|---|
 | `--perf` | Off *(Main Menu)* | Open directly in the **Live Performance Graphs** view (`500 ms` sampling). |
 | `--theme <slug>` | `tokyo-night` *(or `~/.config/nomarchy/theme`)* | Start with one of the 8 built-in palettes: `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `nord`, `kanagawa`, `everforest`, `rose-pine`, `matte-black`. |
-| `--ascii` | Auto when `TERM` is `dumb`, `vt100`, or `vt220` | Use ASCII-only box borders/sparkline bars (`# = - .`) and ANSI-16 colors for serial consoles and minimal terminals. |
+| `--ascii` | Auto when `TERM` is `dumb`, `vt100`, or `vt220`, or non-empty `NO_COLOR` | Use ASCII-only box borders/sparkline bars (`# = - .`) and ANSI-16 colors for serial consoles and minimal terminals. |
 | `--read-only` | Off | Block all mutating actions with an error toast while leaving inspection screens active. |
-| `--demo` | Off | Populate simulated host telemetry (`nomarchy-node01`, `18` cores / `64.0 GiB` RAM, simulated GPUs/slices) and show command previews in the pager without executing commands or persisting `t` theme cycles. |
+| `--demo` | Off | Populate simulated host telemetry (`nomarchy-node01`, `18` cores / `64.0 GiB` RAM, simulated GPUs/slices) and show command previews in the pager without executing commands or persisting theme changes. |
 | `-V`, `--version` | — | Print `nomarchy <version>` and exit. |
 | `-h`, `--help` | — | Print CLI help and exit. |
 
@@ -131,8 +131,9 @@ Eight dark terminal palettes are built in. Press `t` in Menu mode to cycle inlin
 | `Esc` / `←` / `Backspace` / `h` | Return to parent menu |
 | `/` | Open global fuzzy Command Palette |
 | `g` | Switch to Live Performance Graphs |
-| `t` | Cycle TUI theme *(saves to `~/.config/nomarchy/theme` outside `--demo`)* |
+| `t` | Cycle TUI theme *(saves to `~/.config/nomarchy/theme` outside `--demo` and `--read-only`)* |
 | `r` | Refresh host telemetry snapshot |
+| `?` / `F1` | Open interactive keyboard & action Help pager |
 | `q` or `Ctrl+C` | Quit `nomarchy` |
 
 ### Live Performance Graphs Mode
@@ -144,16 +145,18 @@ Eight dark terminal palettes are built in. Press `t` in Menu mode to cycle inlin
 | `a` | Launch `amdgpu_top` |
 | `s` | Launch network bandwidth/connection monitor (`nethogs` / `iftop` / `ss`) |
 | `/` | Open global fuzzy Command Palette |
+| `?` / `F1` | Open interactive Help pager |
 | `r` | Clear rolling graph history and refresh host snapshot |
 | `Esc` / `q` / `Backspace` / `h` | Return to Menu mode |
 
 ### Modals
 
 - **Command Palette (`/`):** Type to filter tokens, `↑`/`↓` move, `Backspace` delete, `Enter` run action, `Esc` close.
-- **Confirm:** `y` confirm & run, `n`/`Esc`/`q` cancel, `Tab`/`←`/`→`/`h`/`l` toggle focus, `Enter` activate focused button.
-- **Form:** `Tab`/`↓` next field, `Shift+Tab`/`↑` previous field, `Enter` advance or submit on last field, `Esc` cancel.
+- **Confirm:** `y` confirm & run, `n`/`Esc`/`q` cancel, `Tab`/`←`/`→`/`h`/`l` toggle focus, `Enter` activate focused button *(destructive actions default focus to Cancel)*.
+- **Form:** `Tab`/`↓` next field, `Shift+Tab`/`↑` previous field, `←`/`→`/`Home`/`End` / `Ctrl+A`/`Ctrl+E` move cursor, `Delete`/`Backspace` delete, `Ctrl+U` clear field, `Ctrl+W` delete word, `Enter` advance or submit on last field, `Esc` cancel.
 - **Checklist / Picker:** `↑`/`↓` or `j`/`k` move, `Space` toggle (checklist), `Enter` submit, `Esc`/`q` cancel.
-- **Output Pager:** `↑`/`↓` or `j`/`k` scroll line, `PageDown`/`Space` and `PageUp` scroll 15 lines, `g`/`Home` top, `G`/`End` bottom, `Esc`/`q`/`Enter` close.
+- **Output Pager:** `/` filter output lines (`Esc` clears active filter first), `↑`/`↓` or `j`/`k` scroll line, `PageDown`/`Space` and `PageUp` scroll 15 lines, `g`/`Home` top, `G`/`End` bottom, `Esc`/`q`/`Enter` close.
+- **Running Captured Command:** `Esc` or `Ctrl+C` terminates an in-flight backgrounded command cleanly (`exit 130`).
 
 ---
 
@@ -165,7 +168,8 @@ Eight dark terminal palettes are built in. Press `t` in Menu mode to cycle inlin
 |---|---|
 | `[menu]` | Opens a nested category submenu |
 | `[live]` | Switches to live telemetry graphs or cycles/selects live TUI theme |
-| `[view]` | Runs a non-privileged command/probe and displays output in the scrollable pager |
+| `[view]` | Runs a non-privileged read-only command/probe and displays output in the scrollable pager |
+| `[write]` | Runs a non-privileged local mutation (writes user config, worktrees, or keys; blocked in `--read-only`) |
 | `[TTY]` | Suspends raw alt-screen cleanly and hands control to an interactive terminal tool (`btop`, `lazygit`, `mise`, etc.) |
 | `[sudo]` | Validates `sudo -v` outside alt-screen if required, then captures elevated command output into the pager |
 | `[sudo·TTY]` | Suspends alt-screen cleanly to run an interactive `sudo` workflow (`pacman`/`yay`/`fzf`, timezone picker, `passwd`, etc.) |
@@ -231,13 +235,13 @@ Eight dark terminal palettes are built in. Press `t` in Menu mode to cycle inlin
 | Item | Badge | Purpose |
 |---|---|---|
 | Agent Harness Inventory | `[view]` | Check `claude`, `codex`, `opencode`, `herdr-core`, `pi`, `crush`, `copilot`, `hermes` |
-| Set Default AI Agent | `[view]` | Pick default coding harness saved to `~/.config/omarchy/default-agent` |
+| Set Default AI Agent | `[write]` | Pick default coding harness saved to `~/.config/omarchy/default-agent` |
 | Install / Update AI Agent CLI | `[TTY]` | Install Claude Code, Codex, OpenCode, `herdr-core`, or Pi agent |
 | Active Agent Sessions (tmux / cgroup) | `[TTY]` | Attach to a running `tmux` agent session or inspect `agents-jobs` slice |
 | Agent Accounts & Isolation Check | `[view]` | Verify `/data/agent-accounts` (`0700`) & `~/.local/state/omarchy/agents` |
 | List Workspaces & Git Worktrees | `[view]` | Browse `/data/workspaces` and list active git worktrees + `fsmonitor` |
-| Create Git Worktree | `[view]` | Run `omarchy-worktree create <repo> <name> [ref]` with `fsmonitor` primed |
-| Remove Git Worktree | `[view]` | Cleanly stop `fsmonitor--daemon` and remove worktree via `omarchy-worktree` |
+| Create Git Worktree | `[write]` | Run `omarchy-worktree create <repo> <name> [ref]` with `fsmonitor` primed |
+| Remove Git Worktree | `[write]` | Cleanly stop `fsmonitor--daemon` and remove worktree via `omarchy-worktree` |
 | Sandbox Smoke Test (bwrap) | `[view]` | Run `omarchy-sandbox-run --net none` verification against a workspace |
 | Open lazygit in Workspace | `[TTY]` | Launch interactive `lazygit` inside a selected `/data/workspaces` repo |
 
@@ -261,7 +265,7 @@ Eight dark terminal palettes are built in. Press `t` in Menu mode to cycle inlin
 | Inspect Protected /dev Nodes | `[view]` | Show owner, group & octal mode for `kvm`, `vhost-*`, `vsock`, `dri/renderD*`, `kfd` |
 | Firewall Ruleset (nftables) | `[sudo]` | Inspect default-deny `table inet filter` counters & rules |
 | SSH Config & Authorized Keys | `[view]` | Inspect `sshd` drop-ins and `~/.ssh/authorized_keys` fingerprints |
-| Import SSH Keys from GitHub | `[view]` | Fetch `https://github.com/<user>.keys` and append to `authorized_keys` |
+| Import SSH Keys from GitHub | `[write]` | Fetch `https://github.com/<user>.keys` and append to `authorized_keys` |
 | Sudo Policy & Admin Password | `[sudo·TTY]` | Toggle `NOPASSWD` vs password-required `wheel` sudo or change `passwd` |
 | Secure Boot, TPM2 & NBDE Status | `[view]` | Check `sbctl`, `/dev/tpmrm0`, LUKS volumes & `clevis` unlock bindings |
 
@@ -299,7 +303,7 @@ Eight dark terminal palettes are built in. Press `t` in Menu mode to cycle inlin
 ## Safety, Privilege Handling & Serial Consoles
 
 - **Read-only audit mode (`--read-only`):** Blocks every mutating command before queueing execution (`Blocked in --read-only mode: <title>`), letting operators safely inspect telemetry, lockdown nodes, slices, logs, and packages on production servers.
-- **Explicit Confirm prompts & clean TTY handoff:** Potentially disruptive operations display the exact `Exec:` command in a confirmation modal first. When sudo credentials are not cached (`sudo -n true` fails), `nomarchy` cleanly leaves the alternate screen to run `sudo -v`, then restores the TUI immediately after authentication.
-- **Serial & constrained terminals (`--ascii`):** Automatically detects `TERM=dumb`, `vt100`, or `vt220` (common over Proxmox `qm terminal`, IPMI Serial-over-LAN, and QEMU `-nographic`) and switches to ASCII borders, ANSI-16 colors, and `# = - .` sparkline bars, while keeping `80x24` layouts intact by hiding the right-hand Inspector under `92` columns.
+- **Explicit Confirm prompts & clean TTY handoff:** Potentially disruptive operations display the exact `Exec:` command in a confirmation modal first, with destructive operations highlighting a danger CTA (`pal.err`) and defaulting keyboard focus to `Cancel`. Captured commands run non-blockingly and can be aborted anytime with `Esc` or `Ctrl+C`. When sudo credentials are not cached (`sudo -n true` fails), `nomarchy` cleanly leaves the alternate screen to run `sudo -v`, then restores the TUI immediately after authentication.
+- **Serial & constrained terminals (`--ascii`):** Automatically detects `TERM=dumb`, `vt100`, `vt220`, or non-empty `NO_COLOR` (common over Proxmox `qm terminal`, IPMI Serial-over-LAN, and QEMU `-nographic`) and switches to ASCII borders, ANSI-16 colors, and `# = - .` sparkline bars, while keeping `80x24` layouts intact with adaptive header/footer summaries and hiding the right-hand Inspector under `92` columns.
 
 *Next step if you have not installed yet: see the [ISO Installation Walkthrough](INSTALL-ISO.md).*

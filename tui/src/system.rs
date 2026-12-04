@@ -5,6 +5,11 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -945,6 +950,7 @@ pub fn is_root_user() -> bool {
 
 enum ExecError {
     TimedOut,
+    Cancelled,
     Spawn(std::io::Error),
 }
 
@@ -959,6 +965,14 @@ fn read_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Ve
 }
 
 fn exec_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Output, ExecError> {
+    exec_with_timeout_cancel(&mut cmd, timeout, None)
+}
+
+fn exec_with_timeout_cancel(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<Output, ExecError> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -980,6 +994,13 @@ fn exec_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Output, Exec
                 });
             }
             Ok(None) => {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    drop(out_handle);
+                    drop(err_handle);
+                    return Err(ExecError::Cancelled);
+                }
                 let now = Instant::now();
                 if now >= deadline {
                     let _ = child.kill();
@@ -1019,10 +1040,10 @@ pub fn sudo_needs_password() -> bool {
         .unwrap_or(true)
 }
 
-pub fn run_captured(spec: &CommandSpec) -> CommandOutput {
+fn run_captured_internal(spec: &CommandSpec, cancel: Option<&AtomicBool>) -> CommandOutput {
     let start = Instant::now();
     let cmdline = spec.display_cmdline();
-    let cmd = if spec.needs_sudo && !is_root_user() {
+    let mut cmd = if spec.needs_sudo && !is_root_user() {
         let mut c = Command::new("sudo");
         c.arg(&spec.program);
         c.args(&spec.args);
@@ -1033,7 +1054,7 @@ pub fn run_captured(spec: &CommandSpec) -> CommandOutput {
         c
     };
 
-    match exec_with_timeout(cmd, Duration::from_secs(60)) {
+    match exec_with_timeout_cancel(&mut cmd, Duration::from_secs(60), cancel) {
         Ok(out) => {
             let mut lines = Vec::new();
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1068,6 +1089,13 @@ pub fn run_captured(spec: &CommandSpec) -> CommandOutput {
             duration: start.elapsed(),
             lines: vec!["Command timed out after 60s and was terminated.".to_string()],
         },
+        Err(ExecError::Cancelled) => CommandOutput {
+            title: spec.title.clone(),
+            cmdline,
+            exit_code: 130,
+            duration: start.elapsed(),
+            lines: vec!["Command cancelled by user (Esc / Ctrl+C).".to_string()],
+        },
         Err(ExecError::Spawn(err)) => CommandOutput {
             title: spec.title.clone(),
             cmdline,
@@ -1075,6 +1103,45 @@ pub fn run_captured(spec: &CommandSpec) -> CommandOutput {
             duration: start.elapsed(),
             lines: vec![format!("Failed to execute '{}': {}", spec.program, err)],
         },
+    }
+}
+
+#[cfg(test)]
+pub fn run_captured(spec: &CommandSpec) -> CommandOutput {
+    run_captured_internal(spec, None)
+}
+
+pub struct RunningCommand {
+    pub spec: CommandSpec,
+    pub started: Instant,
+    cancel: Arc<AtomicBool>,
+    rx: mpsc::Receiver<CommandOutput>,
+}
+
+impl RunningCommand {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn try_recv(&self) -> Option<CommandOutput> {
+        self.rx.try_recv().ok()
+    }
+}
+
+pub fn spawn_captured(spec: &CommandSpec) -> RunningCommand {
+    let spec_clone = spec.clone();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_thread = Arc::clone(&cancel);
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let out = run_captured_internal(&spec_clone, Some(&cancel_thread));
+        let _ = tx.send(out);
+    });
+    RunningCommand {
+        spec: spec.clone(),
+        started: Instant::now(),
+        cancel,
+        rx,
     }
 }
 
