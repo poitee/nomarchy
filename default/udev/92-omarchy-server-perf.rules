@@ -1,0 +1,4 @@
+# Prefer responsive CPU P-state boost (amd-pstate-epp / intel_pstate) on AC-powered headless servers
+ACTION=="add|change", SUBSYSTEM=="cpu", TEST=="cpufreq/energy_performance_preference", ATTR{cpufreq/energy_performance_preference}="performance"
+# Disable Ethernet Energy Efficient Ethernet (EEE) wake latency on wired NICs when ethtool is installed
+ACTION=="add|move", SUBSYSTEM=="net", ENV{INTERFACE}=="en*", TEST=="/usr/bin/ethtool", RUN+="/bin/sh -c '/usr/bin/ethtool --set-eee $env{INTERFACE} eee off >/dev/null 2>&1 || true'"

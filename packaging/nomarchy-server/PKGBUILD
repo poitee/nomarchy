@@ -156,6 +156,7 @@ package() {
   install -m 0644 "$repo/default/tmpfiles.d/omarchy-server.conf" "$pkgdir/etc/tmpfiles.d/omarchy-server.conf"
   install -m 0644 "$repo/default/udev/90-omarchy-server-devices.rules" "$pkgdir/etc/udev/rules.d/90-omarchy-server-devices.rules"
   install -m 0644 "$repo/default/udev/91-omarchy-server-io.rules" "$pkgdir/etc/udev/rules.d/91-omarchy-server-io.rules"
+  install -m 0644 "$repo/default/udev/92-omarchy-server-perf.rules" "$pkgdir/etc/udev/rules.d/92-omarchy-server-perf.rules"
   install -m 0644 "$repo/default/modprobe.d/90-omarchy-server-headless.conf" "$pkgdir/etc/modprobe.d/90-omarchy-server-headless.conf"
   install -m 0644 "$repo/default/modprobe.d/91-omarchy-server-overlay.conf" "$pkgdir/etc/modprobe.d/91-omarchy-server-overlay.conf"
   install -m 0644 "$repo/default/journald.conf.d/10-omarchy-server.conf" "$pkgdir/etc/systemd/journald.conf.d/10-omarchy-server.conf"

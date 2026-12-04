@@ -169,6 +169,7 @@ jobs:
               /etc/systemd/network/25-wireless.network \
               /etc/systemd/system/omarchy-hc@.service \
               /etc/profile.d/omarchy-agent-env.sh \
+              /etc/udev/rules.d/92-omarchy-server-perf.rules \
               /usr/share/libalpm/hooks/75-nomarchy-device-lockdown.hook \
               /usr/share/omarchy/default/server/Caddyfile.serve; do
               test -f "$p" || { echo "MISSING_INSTALLED_FILE: $p" >&2; exit 1; }

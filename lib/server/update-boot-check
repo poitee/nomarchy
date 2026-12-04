@@ -64,7 +64,7 @@ if [[ -x $calc_limits ]]; then
     fi
   done
   topo_file="/var/lib/omarchy/state/limits-topology"
-  topo_now="${mem_kib}:${cpus}:${eff_roles}:${unified_flag}"
+  topo_now="${mem_kib}:${cpus}:${eff_roles}:${unified_flag}:v2"
   topo_prev=""
   [[ -r $topo_file ]] && topo_prev=$(tr -d '\r\n' < "$topo_file")
   if [[ $topo_now != "$topo_prev" ]]; then

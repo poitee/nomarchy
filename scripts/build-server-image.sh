@@ -241,6 +241,7 @@ install -m 0644 "$REPO/default/sysusers.d/omarchy-server.conf" "$MNT/etc/sysuser
 install -m 0644 "$REPO/default/tmpfiles.d/omarchy-server.conf" "$MNT/etc/tmpfiles.d/omarchy-server.conf"
 install -m 0644 "$REPO/default/udev/90-omarchy-server-devices.rules" "$MNT/etc/udev/rules.d/90-omarchy-server-devices.rules"
 install -m 0644 "$REPO/default/udev/91-omarchy-server-io.rules" "$MNT/etc/udev/rules.d/91-omarchy-server-io.rules"
+install -m 0644 "$REPO/default/udev/92-omarchy-server-perf.rules" "$MNT/etc/udev/rules.d/92-omarchy-server-perf.rules"
 install -m 0644 "$REPO/default/modprobe.d/90-omarchy-server-headless.conf" "$MNT/etc/modprobe.d/90-omarchy-server-headless.conf"
 install -m 0644 "$REPO/default/modprobe.d/91-omarchy-server-overlay.conf" "$MNT/etc/modprobe.d/91-omarchy-server-overlay.conf"
 install -m 0644 "$REPO/default/journald.conf.d/10-omarchy-server.conf" "$MNT/etc/systemd/journald.conf.d/10-omarchy-server.conf"

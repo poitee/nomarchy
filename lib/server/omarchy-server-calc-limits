@@ -123,11 +123,15 @@ def main() -> int:
     jobs_high_bytes = math.floor(0.85 * jobs_max_bytes)
 
     if has_inf and has_wrk:
-        inf_cpu_pct = 60 * n_cpu
-        wrk_cpu_pct = 30 * n_cpu
+        inf_cpu_pct = 90 * n_cpu
+        wrk_cpu_pct = 75 * n_cpu
+        inf_cpu_weight = 500
+        wrk_cpu_weight = 100
     else:
-        inf_cpu_pct = 85 * n_cpu
-        wrk_cpu_pct = 80 * n_cpu
+        inf_cpu_pct = 90 * n_cpu
+        wrk_cpu_pct = 85 * n_cpu
+        inf_cpu_weight = 500
+        wrk_cpu_weight = 100
 
     out = {
         "mem_total_gib": m_gib,
@@ -139,7 +143,9 @@ def main() -> int:
         "ttm_gtt_gib": ttm_gtt_gib,
         "agents_max_gib": a_gib,
         "inference_cpu_quota_pct": inf_cpu_pct,
+        "inference_cpu_weight": inf_cpu_weight,
         "agents_jobs_cpu_quota_pct": wrk_cpu_pct,
+        "agents_jobs_cpu_weight": wrk_cpu_weight,
         "cpu_quota_period_sec": "100ms",
     }
 
@@ -149,13 +155,13 @@ def main() -> int:
             "etc/systemd/system/omarchy.slice.d/10-limits.conf": f"[Slice]\nMemoryLow={r_bytes}\n",
             "etc/systemd/system/omarchy-inference.slice.d/10-limits.conf": (
                 f"[Slice]\nMemoryLow={r_bytes}\nMemoryHigh={r_high_bytes}\n"
-                f"CPUQuota={inf_cpu_pct}%\nCPUQuotaPeriodSec=100ms\n"
+                f"CPUWeight={inf_cpu_weight}\nCPUQuota={inf_cpu_pct}%\nCPUQuotaPeriodSec=100ms\n"
             ),
             "etc/systemd/system/omarchy-agents.slice.d/10-limits.conf": f"[Slice]\nMemoryMax={a_bytes}\n",
             "etc/systemd/system/omarchy-agents-jobs.slice.d/10-limits.conf": (
                 f"[Slice]\nMemoryMax={jobs_max_bytes}\nMemoryHigh={jobs_high_bytes}\n"
                 f"ManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=50%\n"
-                f"ManagedOOMSwap=kill\nCPUQuota={wrk_cpu_pct}%\nCPUQuotaPeriodSec=100ms\n"
+                f"ManagedOOMSwap=kill\nCPUWeight={wrk_cpu_weight}\nCPUQuota={wrk_cpu_pct}%\nCPUQuotaPeriodSec=100ms\n"
             ),
         }
         for rel, body in drops.items():

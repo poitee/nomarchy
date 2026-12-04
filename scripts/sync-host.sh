@@ -166,6 +166,8 @@ run_step "Install /etc/udev/rules.d/90-omarchy-server-devices.rules" \
   install -m 0644 "$REPO/default/udev/90-omarchy-server-devices.rules" /etc/udev/rules.d/90-omarchy-server-devices.rules
 run_step "Install /etc/udev/rules.d/91-omarchy-server-io.rules" \
   install -m 0644 "$REPO/default/udev/91-omarchy-server-io.rules" /etc/udev/rules.d/91-omarchy-server-io.rules
+run_step "Install /etc/udev/rules.d/92-omarchy-server-perf.rules" \
+  install -m 0644 "$REPO/default/udev/92-omarchy-server-perf.rules" /etc/udev/rules.d/92-omarchy-server-perf.rules
 run_step "Install /etc/modprobe.d/90-omarchy-server-headless.conf" \
   install -m 0644 "$REPO/default/modprobe.d/90-omarchy-server-headless.conf" /etc/modprobe.d/90-omarchy-server-headless.conf
 run_step "Install /etc/modprobe.d/91-omarchy-server-overlay.conf" \
