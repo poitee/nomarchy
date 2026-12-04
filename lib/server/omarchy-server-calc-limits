@@ -10,12 +10,16 @@ import sys
 
 
 def detect_mem_gib() -> int:
+    return max(1, round(detect_mem_mib() / 1024))
+
+
+def detect_mem_mib() -> int:
     with open("/proc/meminfo", encoding="utf-8") as fh:
         for line in fh:
             if line.startswith("MemTotal:"):
                 kib = int(line.split()[1])
-                return max(1, round(kib / (1024 * 1024)))
-    return 8
+                return max(1024, kib // 1024)
+    return 8192
 
 
 def detect_unified_apu(m_gib: int) -> bool:
@@ -80,7 +84,8 @@ def main() -> int:
     has_inf = "inference" in roles
     has_wrk = "agent-worker" in roles
 
-    m_gib = detect_mem_gib()
+    m_mib = detect_mem_mib()
+    m_gib = max(1, round(m_mib / 1024))
     n_cpu = os.cpu_count() or 1
     is_unified = (
         (m_gib >= 32 and detect_unified_apu(m_gib))
@@ -108,12 +113,15 @@ def main() -> int:
         return 1
     a_gib = max(4, a_gib)
 
+    ttm_gtt_mib = 0
     ttm_gtt_gib = 0
     ttm_pages = 0
     if is_unified and has_inf and m_gib >= 32:
-        ttm_reserve = max(12, math.ceil(0.12 * m_gib))
-        ttm_gtt_gib = max(16, m_gib - ttm_reserve)
-        ttm_pages = ttm_gtt_gib * 262144
+        # Unlock GTT to RAM minus 4 GiB so large local inference engines (Gufo/ROCm)
+        # can map model/KV pools cleanly while reserving 4 GiB for core OS slabs.
+        ttm_gtt_mib = max(16384, m_mib - 4096)
+        ttm_gtt_gib = round(ttm_gtt_mib / 1024)
+        ttm_pages = ttm_gtt_mib * 256
 
     gib = 1024 * 1024 * 1024
     r_bytes = r_gib * gib
@@ -141,6 +149,8 @@ def main() -> int:
         "inference_reserve_gib": r_gib,
         "inference_high_gib": r_high_gib,
         "ttm_gtt_gib": ttm_gtt_gib,
+        "ttm_gtt_mib": ttm_gtt_mib,
+        "ttm_pages_limit": ttm_pages,
         "agents_max_gib": a_gib,
         "inference_cpu_quota_pct": inf_cpu_pct,
         "inference_cpu_weight": inf_cpu_weight,
@@ -176,6 +186,7 @@ def main() -> int:
             apu_modprobe.write_text(
                 f"{marker}\n"
                 "# Unlock unified-memory AMD APU GTT pool for local AI inference\n"
+                f"options amdgpu gttsize={ttm_gtt_mib}\n"
                 f"options ttm pages_limit={ttm_pages} page_pool_size={ttm_pages}\n",
                 encoding="utf-8",
             )

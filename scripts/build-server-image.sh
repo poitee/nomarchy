@@ -123,7 +123,7 @@ runtime = [
     "polkit", "python",
 ]
 if "inference" in roles:
-    runtime.extend(["docker", "docker-buildx", "docker-compose"])
+    runtime.extend([p for p in read_list("install/server/roles/inference.packages") if p != "omarchy-local-ai"])
 if os.environ.get("OMARCHY_GENERIC_IMAGE") == "1":
     runtime.append("cloud-init")
 for p in sorted(set(kept + extra + runtime)):
@@ -394,6 +394,8 @@ chown "${ADMIN_USER}:omarchy-agent-acct" /data/agent-accounts
 chmod 0700 /data/agent-accounts
 chown "${ADMIN_USER}:${ADMIN_USER}" /data/workspaces
 chmod 0755 /data/workspaces
+chown "${ADMIN_USER}:omarchy-ai-ops" /data/models /data/local-ai
+chmod 2775 /data/models /data/local-ai
 chown -R "${ADMIN_USER}:omarchy-ai-ops" /data/cache
 chmod 2775 /data/cache /data/cache/{cargo,uv,npm,go,pip}
 mkdir -p "/home/${ADMIN_USER}/.local/state/omarchy/agents" "/home/${ADMIN_USER}/.ssh"

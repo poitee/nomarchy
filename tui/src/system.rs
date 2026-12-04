@@ -178,12 +178,13 @@ impl HostSnapshot {
                 {
                     gpu.busy_pct = Some(busy);
                 }
-                if let Some(vram_used) = fs::read_to_string(dev.join("mem_info_vram_used"))
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u64>().ok())
-                    .map(|b| b / (1024 * 1024))
-                {
-                    gpu.vram_used_mib = Some(vram_used);
+                let is_amd = gpu.vendor.starts_with("AMD");
+                let (used_mib, total_mib) = read_drm_gpu_mem_mib(&dev, is_amd);
+                if used_mib.is_some() {
+                    gpu.vram_used_mib = used_mib;
+                }
+                if total_mib.is_some() {
+                    gpu.vram_total_mib = total_mib;
                 }
             }
         }
@@ -1186,9 +1187,16 @@ pub fn probe_host() -> HostSnapshot {
             .ok()
             .map(|m| format!("{:04o}", m.mode() & 0o7777));
         let workspaces = list_dir_names("/data/workspaces");
+        let home_local_bin = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
         let local_ai_installed = which("omarchy-local-ai").is_some()
-            || Path::new("/data/local-ai").is_dir()
-            || Path::new("/usr/local/bin/omarchy-local-ai").is_file();
+            || which("gufo").is_some()
+            || Path::new("/data/local-ai/omarchy-local-ai/bin/omarchy-local-ai").is_file()
+            || Path::new("/data/local-ai/gufo/build/release/gufo").is_file()
+            || Path::new("/usr/local/bin/omarchy-local-ai").is_file()
+            || Path::new("/usr/local/bin/gufo").is_file()
+            || home_local_bin
+                .as_ref()
+                .is_some_and(|d| d.join("omarchy-local-ai").is_file() || d.join("gufo").is_file());
         let local_ai_models = list_dir_names("/data/models");
         let local_ai_routes_up = Path::new("/run/omarchy-ai/routes.json").is_file();
         let pkg_count = probe_pkg_count();
@@ -1551,6 +1559,48 @@ fn probe_disks() -> Vec<DiskStat> {
     out
 }
 
+fn read_sysfs_u64(path: &Path) -> Option<u64> {
+    fs::read_to_string(path).ok().and_then(|s| s.trim().parse::<u64>().ok())
+}
+
+/// Compute effective `(used_mib, total_mib)` for DRM GPUs, combining dedicated VRAM carveout and
+/// unlocked GTT on unified-memory AMD APUs (`gtt_total > 2 * vram_total`).
+pub fn effective_amd_gpu_mem_mib(
+    vram_used_bytes: Option<u64>,
+    vram_total_bytes: Option<u64>,
+    gtt_used_bytes: Option<u64>,
+    gtt_total_bytes: Option<u64>,
+) -> (Option<u64>, Option<u64>) {
+    const MIB: u64 = 1024 * 1024;
+    if let (Some(vt), Some(gt)) = (vram_total_bytes, gtt_total_bytes)
+        && gt > vt.saturating_mul(2)
+    {
+        let total_mib = (vt.saturating_add(gt)) / MIB;
+        let used_mib = match (vram_used_bytes, gtt_used_bytes) {
+            (Some(vu), Some(gu)) => Some((vu.saturating_add(gu)) / MIB),
+            (Some(vu), None) => Some(vu / MIB),
+            (None, Some(gu)) => Some(gu / MIB),
+            (None, None) => None,
+        };
+        return (used_mib, Some(total_mib));
+    }
+    (vram_used_bytes.map(|b| b / MIB), vram_total_bytes.map(|b| b / MIB))
+}
+
+fn read_drm_gpu_mem_mib(dev: &Path, is_amd: bool) -> (Option<u64>, Option<u64>) {
+    let vram_used = read_sysfs_u64(&dev.join("mem_info_vram_used"));
+    let vram_total = read_sysfs_u64(&dev.join("mem_info_vram_total"));
+    if is_amd {
+        let gtt_used = read_sysfs_u64(&dev.join("mem_info_gtt_used"));
+        let gtt_total = read_sysfs_u64(&dev.join("mem_info_gtt_total"));
+        return effective_amd_gpu_mem_mib(vram_used, vram_total, gtt_used, gtt_total);
+    }
+    (
+        vram_used.map(|b| b / (1024 * 1024)),
+        vram_total.map(|b| b / (1024 * 1024)),
+    )
+}
+
 fn probe_gpus() -> Vec<GpuInfo> {
     let mut gpus = Vec::new();
     if let Ok(entries) = fs::read_dir("/sys/class/drm") {
@@ -1566,6 +1616,7 @@ fn probe_gpus() -> Vec<GpuInfo> {
                 .unwrap_or_default()
                 .trim()
                 .to_lowercase();
+            let is_amd = vendor_hex == "0x1002";
             let vendor = match vendor_hex.as_str() {
                 "0x1002" => "AMD".to_string(),
                 "0x10de" => "NVIDIA".to_string(),
@@ -1574,17 +1625,8 @@ fn probe_gpus() -> Vec<GpuInfo> {
                 "" => continue,
                 other => format!("PCI {}", other),
             };
-            let busy_pct = fs::read_to_string(dev.join("gpu_busy_percent"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok());
-            let vram_used_mib = fs::read_to_string(dev.join("mem_info_vram_used"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(|b| b / (1024 * 1024));
-            let vram_total_mib = fs::read_to_string(dev.join("mem_info_vram_total"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(|b| b / (1024 * 1024));
+            let busy_pct = read_sysfs_u64(&dev.join("gpu_busy_percent"));
+            let (vram_used_mib, vram_total_mib) = read_drm_gpu_mem_mib(&dev, is_amd);
             gpus.push(GpuInfo {
                 card,
                 vendor,
@@ -2080,5 +2122,32 @@ mod tests {
             probe_sudo_nopasswd_impl(&missing, "/nonexistent-nomarchy-sudo-bin"),
             None
         );
+    }
+
+    #[test]
+    fn effective_amd_gpu_mem_handles_unified_apu_and_discrete() {
+        const MIB: u64 = 1024 * 1024;
+        // Strix Halo unified APU: 1 GiB carveout + 109 GiB GTT -> 112640 MiB combined pool
+        assert_eq!(
+            effective_amd_gpu_mem_mib(
+                Some(168 * MIB),
+                Some(1024 * MIB),
+                Some(49564 * MIB),
+                Some(111616 * MIB),
+            ),
+            (Some(49732), Some(112640))
+        );
+        // Discrete GPU (e.g. 24 GiB VRAM, 32 GiB GTT <= 2 * VRAM): reports dedicated VRAM only
+        assert_eq!(
+            effective_amd_gpu_mem_mib(
+                Some(4096 * MIB),
+                Some(24576 * MIB),
+                Some(128 * MIB),
+                Some(32768 * MIB),
+            ),
+            (Some(4096), Some(24576))
+        );
+        // Missing sysfs values
+        assert_eq!(effective_amd_gpu_mem_mib(None, None, None, None), (None, None));
     }
 }

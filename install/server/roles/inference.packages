@@ -2,7 +2,6 @@
 docker
 docker-buildx
 docker-compose
-ufw-docker
 caddy
 linux-omarchy-headers
 nvtop

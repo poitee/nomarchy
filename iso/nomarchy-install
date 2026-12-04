@@ -452,7 +452,16 @@ runtime = [
     "polkit", "python",
 ]
 if "inference" in roles:
-    runtime.extend(["docker", "docker-buildx", "docker-compose"])
+    inf_pkgs = [p for p in read_list("install/server/roles/inference.packages") if p != "omarchy-local-ai"]
+    runtime.extend(inf_pkgs)
+    if os.environ.get("NOMARCHY_GENERIC") != "1":
+        for vpath in pathlib.Path("/sys/class/drm").glob("card*/device/vendor"):
+            try:
+                if vpath.read_text().strip().lower() == "0x1002":
+                    runtime.extend(["vulkan-radeon", "vulkan-tools"])
+                    break
+            except OSError:
+                pass
 if os.environ.get("NOMARCHY_GENERIC") == "1":
     runtime.append("cloud-init")
 for p in sorted(set(kept + extra + runtime)):
@@ -730,6 +739,8 @@ chown "${ADMIN_USER}:omarchy-agent-acct" /data/agent-accounts
 chmod 0700 /data/agent-accounts
 chown "${ADMIN_USER}:${ADMIN_USER}" /data/workspaces
 chmod 0755 /data/workspaces
+chown "${ADMIN_USER}:omarchy-ai-ops" /data/models /data/local-ai
+chmod 2775 /data/models /data/local-ai
 chown -R "${ADMIN_USER}:omarchy-ai-ops" /data/cache
 chmod 2775 /data/cache /data/cache/{cargo,uv,npm,go,pip}
 mkdir -p "/home/${ADMIN_USER}/.local/state/omarchy/agents" "/home/${ADMIN_USER}/.ssh"

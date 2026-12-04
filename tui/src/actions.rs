@@ -686,19 +686,34 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                  else \
                    TARGET=\"$HOME/.local/share/omarchy-local-ai\"; \
                  fi; \
-                 mkdir -p \"$(dirname \"$TARGET\")\"; \
+                 mkdir -p \"$(dirname \"$TARGET\")\" \"$HOME/.local/bin\" \"$HOME/.cache/omarchy/local-ai\"; \
                  echo \"=== 0xSero/omarchy-local-ai -> $TARGET ===\"; \
                  if [ -d \"$TARGET/.git\" ]; then \
                    git -C \"$TARGET\" pull --ff-only; \
                  else \
                    git clone https://github.com/0xSero/omarchy-local-ai.git \"$TARGET\"; \
                  fi; \
+                 if [ -x \"$TARGET/bin/omarchy-local-ai\" ]; then \
+                   ln -sfn \"$TARGET/bin/omarchy-local-ai\" \"$HOME/.local/bin/omarchy-local-ai\"; \
+                 fi; \
+                 if [ -d /data/models ] && [ -w /data/models ]; then \
+                   M_LINK=\"$HOME/.cache/omarchy/local-ai/models\"; \
+                   if [ -L \"$M_LINK\" ] || [ ! -e \"$M_LINK\" ]; then \
+                     ln -sfn /data/models \"$M_LINK\"; \
+                   elif [ -d \"$M_LINK\" ] && rmdir \"$M_LINK\" 2>/dev/null; then \
+                     ln -sfn /data/models \"$M_LINK\"; \
+                   fi; \
+                 fi; \
                  echo; \
-                 if [ -x \"$TARGET/install.sh\" ]; then \
+                 if [ -x \"$TARGET/bin/omarchy-local-ai\" ]; then \
+                   echo '=== omarchy-local-ai readiness ==='; \
+                   \"$TARGET/bin/omarchy-local-ai\" readiness 2>&1 || true; \
+                   echo 'Note: upstream omarchy-local-ai targets desktop Omarchy (Sudoless Docker helper); headless Nomarchy servers can serve directly via gufo or llama-server / Docker in omarchy-inference.slice.'; \
+                 elif [ -x \"$TARGET/install.sh\" ]; then \
                    read -rp \"Run $TARGET/install.sh now? [Y/n] \" ans; \
                    if [[ ! $ans =~ ^[Nn]$ ]]; then (cd \"$TARGET\" && ./install.sh); fi; \
                  else \
-                   echo \"Repository ready at $TARGET. Inspect README.md for setup steps.\"; \
+                   echo \"Repository ready at $TARGET.\"; \
                    ls -la \"$TARGET\"; \
                  fi; \
                  echo; read -rp 'Press Enter to return to Nomarchy...' _",
@@ -709,9 +724,9 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
                 title: "Install / Update 0xSero omarchy-local-ai".into(),
                 body: vec![
                     "Source: https://github.com/0xSero/omarchy-local-ai".into(),
-                    "Target: /data/local-ai/omarchy-local-ai (or ~/.local/share/omarchy-local-ai)".into(),
+                    "Target: /data/local-ai/omarchy-local-ai (links models cache -> /data/models)".into(),
                     String::new(),
-                    "Clones/updates the repository and prompts before executing install.sh.".into(),
+                    "Clones/updates the repository, symlinks ~/.local/bin/omarchy-local-ai, and checks readiness.".into(),
                 ],
                 spec,
             }
@@ -719,14 +734,24 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
 
         ActionId::LocalAiRecipes => {
             let script = s(
-                "if command -v omarchy-local-ai >/dev/null 2>&1; then \
-                   OMARCHY_LOCAL_AI_READONLY=1 omarchy-local-ai status 2>&1 || omarchy-local-ai --help 2>&1; \
+                "export PATH=\"/opt/rocm/bin:$HOME/.local/bin:$PATH\"; \
+                 LAI=$(command -v omarchy-local-ai || echo /data/local-ai/omarchy-local-ai/bin/omarchy-local-ai); \
+                 if [ -x \"$LAI\" ]; then \
+                   echo '=== omarchy-local-ai readiness ==='; \
+                   \"$LAI\" readiness 2>&1 || true; \
+                   echo; echo '=== omarchy-local-ai snapshot ==='; \
+                   if command -v jq >/dev/null 2>&1; then \"$LAI\" snapshot 2>/dev/null | jq . || \"$LAI\" snapshot 2>&1; else \"$LAI\" snapshot 2>&1; fi; \
                  elif [ -f /run/omarchy-ai/snapshot.json ]; then \
                    echo '=== /run/omarchy-ai/snapshot.json ==='; \
                    (command -v jq >/dev/null && jq . /run/omarchy-ai/snapshot.json || cat /run/omarchy-ai/snapshot.json); \
                  else \
-                   echo 'omarchy-local-ai CLI not found on PATH and /run/omarchy-ai/snapshot.json absent.'; \
-                   echo 'Use [Install / Update 0xSero Local AI] to set up the local inference stack.'; \
+                   echo 'omarchy-local-ai CLI not found on PATH or /data/local-ai/omarchy-local-ai.'; \
+                 fi; \
+                 GUFO=$(command -v gufo || echo /data/local-ai/gufo/build/release/gufo); \
+                 if [ -x \"$GUFO\" ]; then \
+                   echo; echo '=== Gufo Engine ==='; \
+                   \"$GUFO\" --version 2>&1 || true; \
+                   \"$GUFO\" diagnose 2>&1 || true; \
                  fi",
             );
             ActionOutcome::RunCommand(CommandSpec::captured(
@@ -770,15 +795,26 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
 
         ActionId::GpuRuntimeDetect => {
             let script = s(
-                "echo '=== PCI Display / Accelerator Devices ==='; \
+                "export PATH=\"/opt/rocm/bin:$HOME/.local/bin:$PATH\"; \
+                 echo '=== PCI Display / Accelerator Devices ==='; \
                  lspci 2>/dev/null | grep -iE 'vga|3d|display|accel' || echo '(lspci unavailable or no GPU)'; \
                  echo; echo '=== DRM & Compute Nodes ==='; \
                  ls -l /dev/dri /dev/kfd /dev/accel 2>/dev/null || echo '(none)'; \
+                 echo; echo '=== DRM VRAM & GTT Allocations ==='; \
+                 for d in /sys/class/drm/card*/device; do \
+                   [ -f \"$d/mem_info_vram_total\" ] || continue; \
+                   card=$(basename \"$(dirname \"$d\")\"); \
+                   vu=$(awk '{printf \"%.0f\", $1/1048576}' \"$d/mem_info_vram_used\" 2>/dev/null || echo 0); \
+                   vt=$(awk '{printf \"%.0f\", $1/1048576}' \"$d/mem_info_vram_total\" 2>/dev/null || echo 0); \
+                   gu=$(awk '{printf \"%.0f\", $1/1048576}' \"$d/mem_info_gtt_used\" 2>/dev/null || echo 0); \
+                   gt=$(awk '{printf \"%.0f\", $1/1048576}' \"$d/mem_info_gtt_total\" 2>/dev/null || echo 0); \
+                   printf '  %-8s VRAM %s/%s MiB | GTT %s/%s MiB\\n' \"$card\" \"$vu\" \"$vt\" \"$gu\" \"$gt\"; \
+                 done; \
                  echo; echo '=== AMD TTM / Unified RAM & NVIDIA Modprobe ==='; \
                  cat /sys/module/ttm/parameters/pages_limit 2>/dev/null | awk '{printf \"ttm.pages_limit = %s (~%.1f GiB)\\n\", $1, ($1*4096)/(1024^3)}' || echo '(ttm module not loaded)'; \
-                 cat /etc/modprobe.d/omarchy-nvidia-access.conf 2>/dev/null || true; \
+                 cat /etc/modprobe.d/92-omarchy-server-apu.conf /etc/modprobe.d/omarchy-nvidia-access.conf 2>/dev/null || true; \
                  echo; echo '=== Tooling Availability ==='; \
-                 for bin in nvidia-smi rocm-smi amd-smi nvtop amdgpu_top docker podman crun; do \
+                 for bin in nvidia-smi amd-smi rocm-smi rocminfo vulkaninfo gufo llama-server llama-bench ollama nvtop amdgpu_top docker podman crun; do \
                    printf '  %-14s %s\\n' \"$bin\" \"$(command -v \"$bin\" || echo 'not installed')\"; \
                  done",
             );
@@ -792,7 +828,7 @@ pub fn prepare_action(action: ActionId, host: &HostSnapshot) -> ActionOutcome {
         ActionId::InstallInferenceStack => {
             let pkgs = read_role_packages("inference");
             let pkg_str = if pkgs.is_empty() {
-                s("docker docker-buildx docker-compose caddy nvtop amdgpu_top")
+                s("docker docker-buildx docker-compose caddy linux-omarchy-headers nvtop amdgpu_top")
             } else {
                 pkgs.join(" ")
             };
