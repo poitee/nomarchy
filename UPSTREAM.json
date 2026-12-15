@@ -3,8 +3,8 @@
   "omarchy": {
     "repo": "omacom/omarchy",
     "branch": "quattro",
-    "synced_commit": null,
-    "synced_at": "2026-12-03T01:54:00Z",
+    "synced_commit": "7c74bf74c666b9d7b8f35ee1f89394e381b014fa",
+    "synced_at": "2026-12-15T06:22:02Z",
     "tracked_paths": [
       "install/omarchy-base.packages",
       "bin/",
