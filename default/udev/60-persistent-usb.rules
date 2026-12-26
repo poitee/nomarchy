@@ -1,0 +1,13 @@
+# systemd 263 uses ID_LINK_DIR to select a directory under /dev. Keep USB3
+# Vision links under /dev/u3v without letting device properties choose the path.
+ACTION=="remove", GOTO="nomarchy_usb_end"
+SUBSYSTEM!="usb", GOTO="nomarchy_usb_end"
+ENV{DEVTYPE}!="usb_device", GOTO="nomarchy_usb_end"
+ENV{ID_LINK_DIR}!="u3v", GOTO="nomarchy_usb_end"
+
+IMPORT{builtin}="path_id"
+ENV{ID_SERIAL}=="?*", SYMLINK+="u3v/by-id/$env{ID_BUS}-$env{ID_SERIAL}"
+ENV{ID_PATH_WITH_USB_REVISION}=="?*", SYMLINK+="u3v/by-path/$env{ID_PATH_WITH_USB_REVISION}"
+ENV{ID_PATH_WITH_USB_REVISION}=="", ENV{ID_PATH}=="?*", SYMLINK+="u3v/by-path/$env{ID_PATH}"
+
+LABEL="nomarchy_usb_end"

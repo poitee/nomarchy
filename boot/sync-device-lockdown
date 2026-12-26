@@ -39,6 +39,7 @@ UACCESS_CHAIN_ENV = frozenset({
     "ID_GPHOTO2", "libsane_matched", "ID_HPLIP", "ID_SMARTCARD_READER",
     "ID_SECURITY_TOKEN", "ID_PDA", "ID_REMOTE_CONTROL", "COLOR_MEASUREMENT_DEVICE",
     "DDC_DEVICE", "ID_SOFTWARE_RADIO", "ID_MAKER_TOOL", "ID_SIGNAL_ANALYZER",
+    "ID_PTP_MTP", "ID_PRINTER",
     "ID_DEBUG_APPLIANCE", "REMOVE_CMD", "DM_COOKIE", "ID_SEAT", "ID_AUTOSEAT",
     "SYSTEMD_WANTS", "SYSTEMD_USER_WANTS",
 })
@@ -47,6 +48,8 @@ ALLOWLIST_OTHER_UDEV_RULES = {
     ("70-uaccess.rules", (("ENV{libsane_matched}", "==", "yes"), ("TAG", "+=", "uaccess"))),
     ("70-uaccess.rules", (("ENV{ID_HPLIP}", "==", "1"), ("TAG", "+=", "uaccess"))),
     ("70-uaccess.rules", (("ENV{ID_SMARTCARD_READER}", "==", "?*"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{ID_SMARTCARD_READER}", "==", "1"), ("TAG", "+=", "uaccess"))),
+    ("70-uaccess.rules", (("ENV{ID_PTP_MTP}", "==", "1"), ("TAG", "+=", "uaccess"))),
     ("70-uaccess.rules", (("ENV{ID_SECURITY_TOKEN}", "==", "?*"), ("TAG", "+=", "uaccess"))),
     ("70-uaccess.rules", (("ENV{ID_PDA}", "==", "?*"), ("TAG", "+=", "uaccess"))),
     ("70-uaccess.rules", (("ENV{ID_REMOTE_CONTROL}", "==", "1"), ("TAG", "+=", "uaccess"))),
@@ -83,6 +86,8 @@ ALLOWLIST_OTHER_UDEV_RULES = {
     ("71-seat.rules", (("TAG", "==", "seat"), ("ENV{ID_PATH}", "==", ""), ("IMPORT{builtin}", "=", "path_id"))),
     ("73-seat-late.rules", (("ENV{ID_SEAT}", "==", ""), ("IMPORT{parent}", "=", "ID_SEAT"))),
     ("99-systemd.rules", (("ENV{ID_SMARTCARD_READER}", "==", "?*"), ("TAG", "+=", "systemd"), ("ENV{SYSTEMD_WANTS}", "+=", "smartcard.target"), ("ENV{SYSTEMD_USER_WANTS}", "+=", "smartcard.target"))),
+    ("99-systemd.rules", (("ENV{ID_SMARTCARD_READER}", "==", "1"), ("TAG", "+=", "systemd"), ("ENV{SYSTEMD_WANTS}", "+=", "smartcard.target"), ("ENV{SYSTEMD_USER_WANTS}", "+=", "smartcard.target"))),
+    ("99-systemd.rules", (("ENV{ID_PRINTER}", "==", "1"), ("TAG", "+=", "systemd"), ("ENV{SYSTEMD_WANTS}", "+=", "printer.target"), ("ENV{SYSTEMD_USER_WANTS}", "+=", "printer.target"))),
     ("99-systemd.rules", (("ENV{SYSTEMD_MACHINE_TAG}", "==", "?*"), ("TAG", "+=", "systemd"), ("ENV{SYSTEMD_WANTS}", "+=", "systemd-machine-tag@$env{SYSTEMD_MACHINE_TAG}.service"))),
     ("90-iwpmd.rules", (("TAG", "+=", "systemd"), ("ENV{ID_RDMA_IWARP}", "==", "1"), ("ENV{SYSTEMD_WANTS}", "+=", "iwpmd.service"))),
 }
@@ -98,6 +103,7 @@ ALLOWLIST_50_ENV = {
     (("SUBSYSTEM", "==", "block"), ("KERNEL", "==", "md*"), ("ENV{ID_IGNORE_DISKSEQ}", "=", "1")),
 }
 ALLOWLIST_50_IMPORT = {
+    (("SUBSYSTEM", "==", "usb"), ("ENV{DEVTYPE}", "==", "usb_device"), ("ENV{ID_USB_INTERFACES}", "==", "?*"), ("IMPORT{builtin}", "=", "hwdb 'usb-interface:v$env{ID_USB_VENDOR_ID}p$env{ID_USB_MODEL_ID}$env{ID_USB_INTERFACES}'")),
     (("SUBSYSTEM", "==", "hidraw"), ("IMPORT{builtin}", "=", "hwdb")),
     (("SUBSYSTEM", "==", "usb"), ("ENV{DEVTYPE}", "==", "usb_device"), ("IMPORT{builtin}", "=", "usb_id"), ("IMPORT{builtin}", "=", "hwdb --subsystem=usb")),
     (("ENV{MODALIAS}", "!=", ""), ("IMPORT{builtin}", "=", "hwdb --subsystem=$env{SUBSYSTEM}")),
@@ -2051,6 +2057,9 @@ def generate_udev_50(v_raw: str) -> str:
     seen_u = set()
     seen_static = set()
     for ln in split_lf_lines(v_raw):
+        # systemd 263 identifies printers via hwdb. Keep the old USB device scope.
+        if ln == 'ENV{ID_PRINTER}=="1", GROUP="lp"':
+            ln = 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ' + ln
         m = re.match(
             r'^((?:SUBSYSTEM=="drm",[ \t]*KERNEL=="(renderD\*)"|SUBSYSTEM=="(kfd|accel)"|KERNEL=="(kvm|vhost-vsock|vhost-net|vsock)")[^#\n]*?)MODE="0666"(.*)$',
             ln,

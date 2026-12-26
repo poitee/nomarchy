@@ -24,6 +24,8 @@ Nomarchy is designed to run headless local AI inference hosts and untrusted or s
 ### 2. Zero-`0666` (`0660`) Device Node Lockdown
 
 - **Deterministic override generation:** [boot/sync-device-lockdown](boot/sync-device-lockdown) replaces upstream `0666` rules in `/usr/lib/udev/rules.d/50-udev-default.rules` and `/usr/lib/tmpfiles.d/static-nodes-permissions.conf` with shadowed `/etc/udev/rules.d/50-udev-default.rules` and `/etc/tmpfiles.d/static-nodes-permissions.conf` enforcing `0660` permissions (`kvm` / `render` group ownership) on `/dev/kvm`, `/dev/vhost-net`, `/dev/vhost-vsock`, `/dev/vsock`, `/dev/kfd`, `/dev/dri/renderD*`, and `/dev/accel/*`, backed by [90-omarchy-server-devices.rules](default/udev/90-omarchy-server-devices.rules).
+- [60-persistent-usb.rules](default/udev/60-persistent-usb.rules) keeps USB3 Vision links under `/dev/u3v`. It replaces the vendor rule that takes the directory from the hardware database. Review new vendor link directories before adding support. Package upgrades preserve local edits. Host sync installs the rule only if the file is absent.
+- The validator rejects local hardware database assignments to `ID_PRINTER`, `ID_PTP_MTP` and `ID_SMARTCARD_READER`, including `0`. These flags control device access or service activation. Check for local assignments before upgrading.
 - **Third-party drift rejection:** `sync-device-lockdown` validates third-party udev rules, `tmpfiles.d` drop-ins, `hwdb`, `/etc/initcpio` overrides, `/etc/credstore`, subordinate IDs, and live `/dev` character device aliases/ACLs.
 - **Full-lifecycle enforcement:**
   1. **Initramfs / Direct UKI:** [initcpio/install/omarchy-device-lockdown](initcpio/install/omarchy-device-lockdown) validates and embeds the `0660` rules before userspace starts.
