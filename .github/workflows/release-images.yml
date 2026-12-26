@@ -100,9 +100,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Free runner disk space
+      - &prepare-image-disk
+        name: Prepare image build disk
+        shell: bash
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup || true
+          # Leave room for the 24 GiB raw image, build tools and conversion.
+          if free_kib=$(df -Pk / | awk 'NR == 2 { print $4 }') &&
+             [[ "$free_kib" =~ ^[0-9]+$ ]] && (( free_kib >= 64 * 1024 * 1024 )); then
+            echo "At least 64 GiB free. Keeping the runner toolchains."
+          else
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup || true
+          fi
           df -h /
 
       - name: Build UEFI/BIOS installer ISO in Arch Linux container
@@ -143,11 +151,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Free runner disk space and load kernel modules
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup || true
-          sudo modprobe loop btrfs ext4
-          df -h /
+      - *prepare-image-disk
+      - name: Load kernel modules
+        run: sudo modprobe loop btrfs ext4
 
       - name: Build generic cloud-init qcow2 in Arch Linux container
         env:
