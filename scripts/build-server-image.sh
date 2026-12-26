@@ -239,6 +239,7 @@ fi
 install -m 0755 "$REPO/scripts/sync-upstream-omarchy.py" "$MNT/usr/share/omarchy/scripts/sync-upstream-omarchy.py"
 install -m 0644 "$REPO/default/sysusers.d/omarchy-server.conf" "$MNT/etc/sysusers.d/omarchy-server.conf"
 install -m 0644 "$REPO/default/tmpfiles.d/omarchy-server.conf" "$MNT/etc/tmpfiles.d/omarchy-server.conf"
+install -m 0644 "$REPO/default/udev/60-persistent-usb.rules" "$MNT/etc/udev/rules.d/60-persistent-usb.rules"
 install -m 0644 "$REPO/default/udev/90-omarchy-server-devices.rules" "$MNT/etc/udev/rules.d/90-omarchy-server-devices.rules"
 install -m 0644 "$REPO/default/udev/91-omarchy-server-io.rules" "$MNT/etc/udev/rules.d/91-omarchy-server-io.rules"
 install -m 0644 "$REPO/default/udev/92-omarchy-server-perf.rules" "$MNT/etc/udev/rules.d/92-omarchy-server-perf.rules"

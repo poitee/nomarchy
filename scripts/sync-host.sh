@@ -162,6 +162,10 @@ run_step "Install sysusers.d/omarchy-server.conf & profile.d/omarchy-server-gree
   install -m 0644 "$REPO/default/sysusers.d/omarchy-server.conf" /etc/sysusers.d/omarchy-server.conf
 run_step "Install /etc/tmpfiles.d/omarchy-server.conf" \
   install -m 0644 "$REPO/default/tmpfiles.d/omarchy-server.conf" /etc/tmpfiles.d/omarchy-server.conf
+if [[ ! -e /etc/udev/rules.d/60-persistent-usb.rules && ! -L /etc/udev/rules.d/60-persistent-usb.rules ]]; then
+  run_step "Install /etc/udev/rules.d/60-persistent-usb.rules" \
+    install -m 0644 "$REPO/default/udev/60-persistent-usb.rules" /etc/udev/rules.d/60-persistent-usb.rules
+fi
 run_step "Install /etc/udev/rules.d/90-omarchy-server-devices.rules" \
   install -m 0644 "$REPO/default/udev/90-omarchy-server-devices.rules" /etc/udev/rules.d/90-omarchy-server-devices.rules
 run_step "Install /etc/udev/rules.d/91-omarchy-server-io.rules" \

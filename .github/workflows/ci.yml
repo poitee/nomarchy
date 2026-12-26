@@ -160,6 +160,8 @@ jobs:
             /usr/bin/omarchy-sandbox-run --help >/dev/null
             /usr/share/omarchy/lib/server/omarchy-sandbox-run --help >/dev/null
             /usr/lib/omarchy/server/sync-device-lockdown --validate-only --require-tmpfiles
+            cmp /work/default/udev/60-persistent-usb.rules /etc/udev/rules.d/60-persistent-usb.rules
+            python3 -B /work/scripts/test-device-lockdown.py
             for p in \
               /usr/share/omarchy/skills.md \
               /usr/share/licenses/nomarchy-server/LICENSE \
