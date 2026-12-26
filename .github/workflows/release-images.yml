@@ -135,6 +135,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nomarchy-iso
+          compression-level: 0
           path: |
             ${{ runner.temp }}/iso-out/*.iso
             ${{ runner.temp }}/iso-out/*.iso.sha256
@@ -188,6 +189,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nomarchy-qcow2
+          compression-level: 0
           path: |
             ${{ runner.temp }}/qcow-out/*.qcow2
             ${{ runner.temp }}/qcow-out/*.qcow2.sha256
