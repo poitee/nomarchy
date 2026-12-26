@@ -42,7 +42,7 @@ jobs:
         run: |
           docker run --rm -v "${PWD}:/work:ro" archlinux:latest bash -euo pipefail -c '
             /work/scripts/ci-bootstrap-omarchy-repo.sh
-            pacman -S --noconfirm --needed python
+            pacman -Su --noconfirm --needed python
             /work/bin/omarchy-dev-check-server-packages --repo /work --base /work/install/omarchy-base.packages
           '
 
