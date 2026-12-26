@@ -10,9 +10,6 @@ build() {
     fi
     "$sync_bin" "${vargs[@]}" || die "Device lockdown validation failed for ${r:-/}"
     add_file "${r}/etc/udev/rules.d/50-udev-default.rules" "/etc/udev/rules.d/50-udev-default.rules" || die "Failed to add 50-udev-default.rules"
-    if [[ -f "${r}/etc/udev/rules.d/60-persistent-usb.rules" ]]; then
-        add_file "${r}/etc/udev/rules.d/60-persistent-usb.rules" "/etc/udev/rules.d/60-persistent-usb.rules" || die "Failed to add 60-persistent-usb.rules"
-    fi
     add_file "${r}/etc/udev/rules.d/90-omarchy-server-devices.rules" "/etc/udev/rules.d/90-omarchy-server-devices.rules" || die "Failed to add 90-omarchy-server-devices.rules"
     if [[ -f "$BUILDROOT/etc/group" ]]; then
         add_file "${r}/etc/tmpfiles.d/static-nodes-permissions.conf" "/etc/tmpfiles.d/static-nodes-permissions.conf" || die "Failed to add static-nodes-permissions.conf"

@@ -508,7 +508,13 @@ EOF
 arch-chroot "$MNT" /usr/bin/mkinitcpio -P
 
 echo "Verifying initramfs lockdown artifacts inside BOOTX64.EFI..."
-lsinitcpio -l --cpio "$MNT/boot/EFI/BOOT/BOOTX64.EFI" | grep -E 'etc/udev/rules\.d/50-udev-default\.rules|etc/udev/rules\.d/90-omarchy-server-devices\.rules'
+initrd_files=$(lsinitcpio -l --cpio "$MNT/boot/EFI/BOOT/BOOTX64.EFI")
+for rule in 50-udev-default.rules 90-omarchy-server-devices.rules; do
+  grep -Fx "etc/udev/rules.d/$rule" <<< "$initrd_files" || {
+    echo "Missing $rule in the boot image" >&2
+    exit 1
+  }
+done
 
 arch-chroot "$MNT" systemctl set-default multi-user.target
 enable_units=(
