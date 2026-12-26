@@ -139,6 +139,55 @@ jobs:
             ${{ runner.temp }}/iso-out/*.iso
             ${{ runner.temp }}/iso-out/*.iso.sha256
           if-no-files-found: error
+      - &compare-zip
+        name: Compare compressed and stored image archives on this runner
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci/store-compressed-images' && inputs.publish_release == false
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, json, os, resource, tempfile, time, zipfile, zlib
+          from pathlib import Path
+
+          def digest(stream):
+              return hashlib.file_digest(stream, "sha256").hexdigest()
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          image, = [f for folder in ("iso-out", "qcow-out")
+                    for f in (root / folder).glob("nomarchy-server-*")
+                    if f.suffix in (".iso", ".qcow2")]
+          receipt = Path(str(image) + ".sha256")
+          expected, filename = receipt.read_text().split()
+          assert Path(filename).name == image.name
+          with image.open("rb") as src:
+              assert digest(src) == expected
+          print(image.name, image.stat().st_size, "bytes", "zlib", zlib.ZLIB_RUNTIME_VERSION)
+          with tempfile.TemporaryDirectory(dir=root) as tmp:
+              dest = Path(tmp) / "test.zip"
+              for pair in range(6):
+                  for level in (6, 0):
+                      method = zipfile.ZIP_DEFLATED if level else zipfile.ZIP_STORED
+                      before = resource.getrusage(resource.RUSAGE_SELF)
+                      start = time.perf_counter()
+                      with dest.open("xb") as out:
+                          with zipfile.ZipFile(out, "w", method, compresslevel=level) as zipout:
+                              zipout.write(image, image.name)
+                              zipout.write(receipt, receipt.name)
+                          out.flush()
+                          os.fsync(out.fileno())
+                      elapsed = time.perf_counter() - start
+                      after = resource.getrusage(resource.RUSAGE_SELF)
+                      with zipfile.ZipFile(dest) as packed:
+                          assert packed.namelist() == [image.name, receipt.name]
+                          assert packed.read(receipt.name) == receipt.read_bytes()
+                          with packed.open(image.name) as stream:
+                              assert digest(stream) == expected
+                      print("ZIP_RESULT", json.dumps({
+                          "trial": pair, "level": level, "seconds": elapsed,
+                          "cpu": (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime),
+                          "bytes": dest.stat().st_size, "sha256": expected,
+                      }), flush=True)
+                      dest.unlink()
+          PY
 
   build-qcow2:
     name: Build Generic Cloud-Init VM Image (qcow2)
@@ -192,6 +241,7 @@ jobs:
             ${{ runner.temp }}/qcow-out/*.qcow2
             ${{ runner.temp }}/qcow-out/*.qcow2.sha256
           if-no-files-found: error
+      - *compare-zip
 
   build-pkg:
     name: Build Arch Package (nomarchy-server.pkg.tar.zst)
